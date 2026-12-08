@@ -1,0 +1,25 @@
+{
+  "appId": "com.caprivesands.desktop",
+  "productName": "CapriveSands",
+  "directories": {
+    "output": "dist-electron"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "server.ts",
+    "server/**/*",
+    "package.json"
+  ],
+  "mac": {
+    "category": "public.app-category.developer-tools",
+    "target": ["dmg", "zip"]
+  },
+  "win": {
+    "target": ["nsis", "portable"]
+  },
+  "linux": {
+    "category": "Utility",
+    "target": ["AppImage", "deb"]
+  }
+}

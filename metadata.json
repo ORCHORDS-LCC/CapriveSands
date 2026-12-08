@@ -1,0 +1,6 @@
+{
+  "name": "SandMan Cross-Platform",
+  "description": "Cross-platform Electron and web management console inspired by Sandboxie-Plus (SandMan), featuring sandbox isolation presets, live process monitoring, incremental snapshots, file recovery, resource tracing, and Sandboxie.ini configuration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
