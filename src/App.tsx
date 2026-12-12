@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from './api';
+import { acceleratorMatches, formatAccelerator } from './shortcuts';
 import { ActionToolbar } from './components/ActionToolbar';
 import { BottomDock } from './components/BottomDock';
 import { BoxOptionsModal } from './components/BoxOptionsModal';
@@ -320,6 +321,10 @@ export default function App() {
     executeTerminateAll().catch((err) => notify((err as Error).message, 'err'));
   }, [globalSettings?.confirmTerminateAll, totalRunning, executeTerminateAll, notify]);
 
+  // The terminate-all hotkey is a setting: the desktop shell takes it as a
+  // global shortcut, and the console takes the same keys here.
+  const terminateAccelerator = globalSettings?.hotkeyTerminateAll ?? 'Ctrl+Shift+X';
+
   // SandMan global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -342,14 +347,14 @@ export default function App() {
       } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'r') {
         e.preventDefault();
         setRunOpen(true);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'x') {
+      } else if (acceleratorMatches(e, terminateAccelerator)) {
         e.preventDefault();
         handleTerminateAll();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [refreshAll, notify, handleTerminateAll]);
+  }, [refreshAll, notify, handleTerminateAll, terminateAccelerator]);
 
   const handleEmptyBox = async (boxId: string) => {
     try {
@@ -494,6 +499,7 @@ export default function App() {
         showHiddenBoxes={showHiddenBoxes}
         editAdminOnly={globalSettings?.editAdminOnly ?? false}
         disableForcedPrograms={globalSettings?.disableForcedPrograms ?? false}
+        terminateHotkey={formatAccelerator(terminateAccelerator)}
         canRunInSelected={Boolean(selectedBox && selectedBox.options.enabled)}
         selectedBoxName={selectedBox?.name ?? 'DefaultBox'}
         onNewBox={() => setNewBoxOpen(true)}
@@ -685,6 +691,7 @@ export default function App() {
         onExportBox={handleExportBox}
         onToggleBoxEnabled={handleToggleBoxEnabled}
         onToggleBoxHidden={handleToggleBoxHidden}
+        showLauncherEntries={globalSettings?.explorerContextMenu ?? true}
         onToggleDisableForceRules={handleToggleDisableForceRules}
         onOpenBoxOptions={(id) => {
           setSelectedBoxId(id);

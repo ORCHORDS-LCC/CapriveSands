@@ -703,6 +703,7 @@ export class SandboxEngine {
   private dirStatsCache = new Map<string, { at: number; stats: { fileCount: number; totalBytes: number } }>();
   private fileListCache = new Map<string, { at: number; files: SandboxFileEntry[] }>();
   private stateRecoveryNotice: string | null = null;
+  private settingsListeners: Array<(settings: GlobalSettings) => void> = [];
 
   constructor() {
     this.capabilities = detectIsolationCapabilities();
@@ -1403,6 +1404,7 @@ export class SandboxEngine {
     this.appendSbieMessage('SBIE1401', 'info', 'System', `Reloaded Sandboxie.ini (${boxesUpdated} boxes synchronized).`);
     this.saveState();
     this.syncIniToDisk();
+    this.notifySettingsChanged();
     return { boxesUpdated, iniContent: this.getIniContent() };
   }
 
@@ -1445,6 +1447,27 @@ export class SandboxEngine {
     return this.state.globalSettings;
   }
 
+  /**
+   * THE SETTINGS CHANGED.
+   *
+   * The desktop shell holds a global shortcut and a close behaviour that the
+   * settings decide, and it runs in this process - so it is told when the
+   * settings change instead of polling for them.
+   */
+  public onSettingsChanged(listener: (settings: GlobalSettings) => void): () => void {
+    this.settingsListeners.push(listener);
+    return () => {
+      const at = this.settingsListeners.indexOf(listener);
+      if (at !== -1) this.settingsListeners.splice(at, 1);
+    };
+  }
+
+  private notifySettingsChanged(): void {
+    for (const listener of [...this.settingsListeners]) {
+      listener(this.state.globalSettings);
+    }
+  }
+
   public updateGlobalSettings(patch: Partial<GlobalSettings>): GlobalSettings {
     this.state.globalSettings = {
       ...this.state.globalSettings,
@@ -1452,6 +1475,7 @@ export class SandboxEngine {
     };
     this.saveState();
     this.syncIniToDisk();
+    this.notifySettingsChanged();
     return this.state.globalSettings;
   }
 

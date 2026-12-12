@@ -78,6 +78,67 @@ function loadTrayIcon() {
 let mainWindow = null;
 let tray = null;
 let serverUrl = 'http://127.0.0.1:3000';
+let settings = { hotkeyTerminateAll: 'Ctrl+Shift+X', minimizeToTray: true };
+let registeredHotkey = null;
+
+async function terminateAllSandboxes() {
+  try {
+    await fetch(`${serverUrl}/api/processes/terminate-all`, { method: 'POST' });
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * THE TERMINATE-ALL SHORTCUT.
+ *
+ * The accelerator comes from the settings, so the shortcut in the settings is
+ * the shortcut the app takes. `Ctrl` in the setting means the command key on
+ * macOS and the control key everywhere else - the same meaning the console
+ * gives it - so it is written as `CommandOrControl` here.
+ *
+ * An accelerator the system will not take falls back to the default one rather
+ * than leaving the app with no shortcut.
+ */
+function toElectronAccelerator(accelerator) {
+  return accelerator
+    .split('+')
+    .map((part) => {
+      const trimmed = part.trim();
+      const lower = trimmed.toLowerCase();
+      if (lower === 'ctrl' || lower === 'control' || lower === 'commandorcontrol' || lower === 'cmdorctrl') {
+        return 'CommandOrControl';
+      }
+      if (lower === 'cmd' || lower === 'command') return 'Command';
+      if (lower === 'option' || lower === 'alt') return 'Alt';
+      if (lower === 'super' || lower === 'meta' || lower === 'win') return 'Super';
+      if (lower === 'shift') return 'Shift';
+      return trimmed.length === 1 ? trimmed.toUpperCase() : trimmed;
+    })
+    .join('+');
+}
+
+function registerTerminateHotkey(accelerator) {
+  const wanted =
+    typeof accelerator === 'string' && accelerator.trim() ? toElectronAccelerator(accelerator.trim()) : '';
+  // The registered shortcut is kept as the accelerator the system was given,
+  // because that is the name `unregister` answers to.
+  if (registeredHotkey === wanted) return;
+  if (registeredHotkey) {
+    globalShortcut.unregister(registeredHotkey);
+    registeredHotkey = null;
+  }
+  if (wanted) {
+    if (globalShortcut.register(wanted, terminateAllSandboxes)) {
+      registeredHotkey = wanted;
+      return;
+    }
+    console.log(`[caprivesands] the shortcut "${wanted}" was refused; using the default one.`);
+  }
+  if (globalShortcut.register('CommandOrControl+Shift+X', terminateAllSandboxes)) {
+    registeredHotkey = 'CommandOrControl+Shift+X';
+  }
+}
 
 async function startEmbeddedBackend() {
   process.env.ELECTRON_RUN = '1';
@@ -93,12 +154,20 @@ async function startEmbeddedBackend() {
   // parameter properties this server uses.
   const { createSandmanServer } = require('../dist-server/server.cjs');
   try {
-    const { port: boundPort } = await createSandmanServer({
+    const { port: boundPort, engine } = await createSandmanServer({
       port,
       host: '127.0.0.1',
       runtimeMode: 'electron',
     });
     serverUrl = `http://127.0.0.1:${boundPort}`;
+    // The settings decide the shortcut and what closing the window does, and
+    // the engine that holds them runs in this process.
+    settings = engine.getGlobalSettings();
+    engine.onSettingsChanged((next) => {
+      settings = next;
+      registerTerminateHotkey(next.hotkeyTerminateAll);
+    });
+    registerTerminateHotkey(settings.hotkeyTerminateAll);
   } catch (error) {
     // MEASURED 2026-12-12: a second copy of the app answered nothing and sat
     // there with an unhandled rejection ("EADDRINUSE: address already in use
@@ -163,10 +232,17 @@ function createWindow() {
   mainWindow.loadURL(serverUrl);
 
   mainWindow.on('close', (event) => {
-    if (!app.isQuitting && tray) {
+    if (app.isQuitting) return;
+    // "Minimize to System Tray on Close" decides this: with it on, the window
+    // hides and the app keeps running in the tray; with it off, closing the
+    // window ends the app.
+    if (settings.minimizeToTray && tray) {
       event.preventDefault();
       mainWindow.hide();
+      return;
     }
+    app.isQuitting = true;
+    app.quit();
   });
 }
 
@@ -186,14 +262,17 @@ function setupTray() {
       },
     },
     {
-      label: 'Terminate All Sandboxes',
-      click: async () => {
-        try {
-          await fetch(`${serverUrl}/api/processes/terminate-all`, { method: 'POST' });
-        } catch {
-          // ignore
-        }
+      label: 'Close Window',
+      click: () => {
+        // The window has no chrome of its own, so this is where it is closed -
+        // and the close is what the "minimize to tray" setting decides: the
+        // window hides and the app keeps running, or the app ends.
+        if (mainWindow) mainWindow.close();
       },
+    },
+    {
+      label: 'Terminate All Sandboxes',
+      click: terminateAllSandboxes,
     },
     { type: 'separator' },
     {
@@ -248,14 +327,6 @@ app.whenReady().then(async () => {
   createWindow();
   setupTray();
   app.focus({ steal: true });
-
-  globalShortcut.register('CommandOrControl+Shift+X', async () => {
-    try {
-      await fetch(`${serverUrl}/api/processes/terminate-all`, { method: 'POST' });
-    } catch {
-      // ignore
-    }
-  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

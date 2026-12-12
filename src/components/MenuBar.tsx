@@ -13,6 +13,7 @@ interface MenuBarProps {
   showHiddenBoxes: boolean;
   editAdminOnly: boolean;
   disableForcedPrograms: boolean;
+  terminateHotkey: string;
   canRunInSelected: boolean;
   selectedBoxName: string;
   onNewBox: () => void;
@@ -58,6 +59,7 @@ export function MenuBar({
   showHiddenBoxes,
   editAdminOnly,
   disableForcedPrograms,
+  terminateHotkey,
   canRunInSelected,
   selectedBoxName,
   onNewBox,
@@ -139,7 +141,7 @@ export function MenuBar({
           onToggle={() => setOpenMenu(openMenu === 'file' ? null : 'file')}
         >
           <MenuItem label="Run Sandboxed Program..." shortcut="Ctrl+R" onClick={() => act(onRunProgram)} />
-          <MenuItem label="Terminate All Programs" shortcut="Ctrl+Shift+X" danger onClick={() => act(onTerminateAll)} />
+          <MenuItem label="Terminate All Programs" shortcut={terminateHotkey} danger onClick={() => act(onTerminateAll)} />
           <MenuSep />
           <MenuItem label="Refresh / Reload Boxes" shortcut="F5" onClick={() => act(onReload)} />
         </MenuDropdown>

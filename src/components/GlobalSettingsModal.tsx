@@ -456,7 +456,7 @@ export function GlobalSettingsModal({
                 <div className="divide-y divide-slate-100 dark:divide-[#272B35]">
                   <SettingToggle
                     title="Enable File Manager 'Run Sandboxed' Integration"
-                    desc="Add sandbox launcher shortcuts and desktop entries for quick one-click isolation."
+                    desc="Show the one-click 'Run Sandboxed' launcher entries in a sandbox's context menu, and the OS launcher shortcut generator below."
                     checked={settings.explorerContextMenu}
                     onChange={(v) => onSaveSettings({ explorerContextMenu: v })}
                   />
@@ -480,67 +480,69 @@ export function GlobalSettingsModal({
                   />
                 </div>
 
-                <div className="border border-slate-200 dark:border-[#2C303A] rounded p-3.5 bg-slate-50 dark:bg-[#14161A] space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-medium text-slate-900 dark:text-slate-100">
-                      Generate OS "Run Sandboxed" Launcher Shortcut
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={launcherBoxId}
-                        onChange={(e) => setLauncherBoxId(e.target.value)}
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#323642] bg-white dark:bg-[#1E2128]"
-                      >
-                        {boxes.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={launcherOs}
-                        onChange={(e) =>
-                          setLauncherOs(e.target.value as 'linux' | 'darwin' | 'win32')
-                        }
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#323642] bg-white dark:bg-[#1E2128]"
-                      >
-                        <option value="linux">Linux (.desktop)</option>
-                        <option value="darwin">macOS (.command)</option>
-                        <option value="win32">Windows (.bat / Start.exe)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {launcherScript && (
-                    <div className="space-y-2">
-                      <pre className="p-2.5 rounded border border-slate-200 dark:border-[#2C303A] bg-white dark:bg-[#181A20] font-mono text-[11px] overflow-x-auto">
-                        {launcherScript.content}
-                      </pre>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={handleCopyLauncher}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-[#323642] hover:bg-slate-100 dark:hover:bg-[#23262E]"
+                {settings.explorerContextMenu && (
+                  <div className="border border-slate-200 dark:border-[#2C303A] rounded p-3.5 bg-slate-50 dark:bg-[#14161A] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        Generate OS "Run Sandboxed" Launcher Shortcut
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={launcherBoxId}
+                          onChange={(e) => setLauncherBoxId(e.target.value)}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-[#323642] bg-white dark:bg-[#1E2128]"
                         >
-                          {copiedLauncher ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          {copiedLauncher ? 'Copied' : 'Copy Snippet'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDownloadLauncher}
-                          className="inline-flex items-center gap-1 px-3 py-1 rounded bg-zinc-700 hover:bg-zinc-800 text-white dark:bg-[#3A3F4B] dark:hover:bg-[#464C5A] dark:text-zinc-100 font-medium"
+                          {boxes.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={launcherOs}
+                          onChange={(e) =>
+                            setLauncherOs(e.target.value as 'linux' | 'darwin' | 'win32')
+                          }
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-[#323642] bg-white dark:bg-[#1E2128]"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          Download {launcherScript.fileName}
-                        </button>
+                          <option value="linux">Linux (.desktop)</option>
+                          <option value="darwin">macOS (.command)</option>
+                          <option value="win32">Windows (.bat / Start.exe)</option>
+                        </select>
                       </div>
                     </div>
-                  )}
-                </div>
+
+                    {launcherScript && (
+                      <div className="space-y-2">
+                        <pre className="p-2.5 rounded border border-slate-200 dark:border-[#2C303A] bg-white dark:bg-[#181A20] font-mono text-[11px] overflow-x-auto">
+                          {launcherScript.content}
+                        </pre>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={handleCopyLauncher}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-[#323642] hover:bg-slate-100 dark:hover:bg-[#23262E]"
+                          >
+                            {copiedLauncher ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {copiedLauncher ? 'Copied' : 'Copy Snippet'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDownloadLauncher}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded bg-zinc-700 hover:bg-zinc-800 text-white dark:bg-[#3A3F4B] dark:hover:bg-[#464C5A] dark:text-zinc-100 font-medium"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download {launcherScript.fileName}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

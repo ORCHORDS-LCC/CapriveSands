@@ -78,6 +78,7 @@ interface SandboxTreeTableProps {
   onExportBox: (boxId: string) => void;
   onToggleBoxEnabled: (box: SandboxSummary) => void;
   onToggleBoxHidden: (box: SandboxSummary) => void;
+  showLauncherEntries: boolean;
   onToggleDisableForceRules: (box: SandboxSummary) => void;
   onOpenBoxOptions: (boxId: string) => void;
   onDeleteBox: (boxId: string) => void;
@@ -120,6 +121,7 @@ export function SandboxTreeTable({
   onExportBox,
   onToggleBoxEnabled,
   onToggleBoxHidden,
+  showLauncherEntries,
   onToggleDisableForceRules,
   onOpenBoxOptions,
   onDeleteBox,
@@ -542,9 +544,13 @@ export function SandboxTreeTable({
           {ctxMenu.kind === 'box' ? (
             <>
               <CtxBtn label={`Run Any Program in ${ctxMenu.box.name}...`} onClick={() => { setCtxMenu(null); onRunInBox(ctxMenu.box.id); }} />
-              <CtxBtn label="Run Web Browser (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'browser-session'); }} />
-              <CtxBtn label="Run Email Reader (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'email-client'); }} />
-              <CtxBtn label="Run Command Shell (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'shell-session'); }} />
+              {showLauncherEntries && (
+                <>
+                  <CtxBtn label="Run Web Browser (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'browser-session'); }} />
+                  <CtxBtn label="Run Email Reader (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'email-client'); }} />
+                  <CtxBtn label="Run Command Shell (Sandboxed)" onClick={() => { setCtxMenu(null); onRunProbe(ctxMenu.box.id, 'shell-session'); }} />
+                </>
+              )}
               {ctxMenu.box.options.runCommands.map((rc) => (
                 <CtxBtn
                   key={rc.id}
