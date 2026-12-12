@@ -18,7 +18,7 @@ import type {
  * reaches `BoxOptions` now passes through the same field specifications.
  */
 
-export class ValidationError extends Error {
+class ValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ValidationError';

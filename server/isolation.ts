@@ -21,8 +21,8 @@ import type { BoxOptions, HostPlatformInfo, IsolationRule, NetworkAccessRule } f
  * - bubblewrap option semantics: https://manpages.debian.org/unstable/bubblewrap/bwrap.1.en.html
  */
 
-export const SBIE_START_EXE = 'C:\\Program Files\\Sandboxie-Plus\\Start.exe';
-export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const SBIE_START_EXE = 'C:\\Program Files\\Sandboxie-Plus\\Start.exe';
+const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
 export type IsolationBackendId = 'seatbelt' | 'bubblewrap' | 'sandboxie' | 'none';
 
@@ -60,7 +60,7 @@ interface BlockedPort {
   rule: NetworkAccessRule;
 }
 
-export function commandExists(bin: string): boolean {
+function commandExists(bin: string): boolean {
   try {
     execFileSync(process.platform === 'win32' ? 'where' : 'which', [bin], { stdio: 'ignore' });
     return true;
@@ -150,7 +150,7 @@ function backendStarts(bin: string, args: string[]): boolean {
  * that `/tmp/...` on macOS (a symlink to `/private/tmp`) still matches a Seatbelt
  * `subpath` filter.
  */
-export function canonicalizePath(target: string): string {
+function canonicalizePath(target: string): string {
   const resolved = path.resolve(target);
   const tail: string[] = [];
   let current = resolved;

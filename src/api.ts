@@ -185,9 +185,6 @@ export const api = {
 
   listAllFiles: () => request<{ files: SandboxFileEntry[] }>('/api/files'),
 
-  listFiles: (boxId: string) =>
-    request<{ files: SandboxFileEntry[] }>(`/api/boxes/${encodeURIComponent(boxId)}/files`),
-
   previewFile: (boxId: string, relativePath: string) =>
     request<{ absolutePath: string; preview: string }>(
       `/api/boxes/${encodeURIComponent(boxId)}/files/preview?path=${encodeURIComponent(relativePath)}`
