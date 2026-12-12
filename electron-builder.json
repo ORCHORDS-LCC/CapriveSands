@@ -1,14 +1,14 @@
 {
   "appId": "com.caprivesands.desktop",
   "productName": "CapriveSands",
+  "icon": "public/sands-icon.png",
   "directories": {
     "output": "dist-electron"
   },
   "files": [
     "dist/**/*",
+    "dist-server/**/*",
     "electron/**/*",
-    "server.ts",
-    "server/**/*",
     "package.json"
   ],
   "mac": {
