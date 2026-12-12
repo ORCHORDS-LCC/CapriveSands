@@ -24,7 +24,7 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "NODE_ENV=production node dist-server/server.cjs",
+    "start": "node dist-server/server.cjs --production",
     "build": "vite build",
     "build:server": "vite build --config vite.server.config.ts",
     "preview": "vite preview",

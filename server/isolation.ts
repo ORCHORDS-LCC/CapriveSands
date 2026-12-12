@@ -493,15 +493,6 @@ function describeDeclaredOnly(options: BoxOptions, notEnforced: string[]) {
  */
 function describeGlobalGaps(globalSettings: GlobalSettings | undefined, notEnforced: string[]) {
   if (!globalSettings) return;
-  if (globalSettings.blockUnboxedChildren) {
-    notEnforced.push('BlockUnboxedChildren (declared only)');
-  }
-  if (globalSettings.forceMarkOfTheWeb) {
-    notEnforced.push(`ForceMarkOfTheWeb -> ${globalSettings.markOfTheWebBox} (declared only)`);
-  }
-  if (globalSettings.forceUsbDrives) {
-    notEnforced.push(`ForceUsbDrives -> ${globalSettings.usbSandbox} (declared only)`);
-  }
   if (globalSettings.disableForcedPrograms) {
     notEnforced.push('ForcePaused (ForceProcess/ForceFolder/ForceChildren are declared only)');
   }

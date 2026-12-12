@@ -236,7 +236,7 @@ export function GlobalSettingsModal({
                   />
                   <SettingToggle
                     title="Block Unboxed Child Processes (BlockUnboxedChildren)"
-                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
+                    desc="The box's own trigger commands (OnBoxTerminate, OnBoxDelete) run inside the box instead of on the host."
                     checked={settings.blockUnboxedChildren}
                     onChange={(v) => onSaveSettings({ blockUnboxedChildren: v })}
                   />
@@ -254,13 +254,13 @@ export function GlobalSettingsModal({
                   />
                   <SettingToggle
                     title="Force Mark-of-the-Web Downloads (ForceMarkOfTheWeb)"
-                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
+                    desc="A program that carries the quarantine mark of a download runs in the web box below. macOS only."
                     checked={settings.forceMarkOfTheWeb}
                     onChange={(v) => onSaveSettings({ forceMarkOfTheWeb: v })}
                   />
                   <SettingToggle
                     title="Force Removable USB Programs (ForceUsbDrives)"
-                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
+                    desc="A program that lives on a removable volume runs in the USB box below."
                     checked={settings.forceUsbDrives}
                     onChange={(v) => onSaveSettings({ forceUsbDrives: v })}
                   />

@@ -75,6 +75,40 @@ const STATE_FILE = path.join(DATA_ROOT, 'state.json');
 const INI_FILE = path.join(DATA_ROOT, 'Sandboxie.ini');
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/**
+ * IS THIS PATH ON A REMOVABLE VOLUME?
+ *
+ * macOS mounts every other volume under /Volumes; the boot volume is not one
+ * of them, and the hidden ones are not drives. Linux mounts removable media
+ * under /media, /run/media and /mnt.
+ */
+function isRemovableVolumePath(targetPath: string): boolean {
+  const resolved = path.resolve(targetPath);
+  if (process.platform === 'darwin') {
+    return resolved.startsWith('/Volumes/') && !resolved.startsWith('/Volumes/.');
+  }
+  return /^\/(media|run\/media|mnt)\//.test(resolved);
+}
+
+/**
+ * DOES THIS FILE CARRY THE MARK OF A DOWNLOAD?
+ *
+ * macOS writes the quarantine attribute on a file that came from the network;
+ * Windows writes a Zone.Identifier stream, which is not read here. The
+ * attribute is the only place that mark is kept on this platform.
+ */
+function hasQuarantineAttribute(targetPath: string): boolean {
+  if (process.platform !== 'darwin') return false;
+  try {
+    const value = execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', targetPath], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return value.toString().trim().length > 0;
+  } catch {
+    return false;
+  }
+}
 const ALLOWED_EXECUTABLES = new Set([
   'node',
   'python3',
@@ -1809,6 +1843,38 @@ export class SandboxEngine {
     return box;
   }
 
+  /**
+   * THE BOX A PROGRAM IS FORCED INTO.
+   *
+   * The two global switches that move a program into another box: one for a
+   * program that lives on a removable volume, and one for a program that
+   * carries the mark of a download.
+   */
+  private forcedTargetBox(
+    box: SandboxConfig,
+    binPath: string | null
+  ): { box: SandboxConfig; reason: string } | null {
+    if (!binPath) return null;
+    const g = this.state.globalSettings;
+    if (g.forceUsbDrives && isRemovableVolumePath(binPath)) {
+      const target = this.state.boxes.find((b) => b.name === g.usbSandbox);
+      if (target) return { box: target, reason: 'ForceUsbDrives' };
+    }
+    if (g.forceMarkOfTheWeb && hasQuarantineAttribute(binPath)) {
+      const target = this.state.boxes.find((b) => b.name === g.markOfTheWebBox);
+      if (target) return { box: target, reason: 'ForceMarkOfTheWeb' };
+    }
+    return null;
+  }
+
+  /**
+   * THE HOOK COMMANDS OF A BOX.
+   *
+   * They are the children the box spawns, and with "BlockUnboxedChildren"
+   * they are not spawned unboxed: they run inside the box's own confinement,
+   * with the box's home as their working directory and no host secrets in
+   * their environment.
+   */
   private runHookCommands(
     box: SandboxConfig,
     hookType: 'OnBoxTerminate' | 'OnBoxDelete',
@@ -1834,16 +1900,30 @@ export class SandboxEngine {
       }
 
       try {
+        const confined = this.state.globalSettings.blockUnboxedChildren;
         const hookEnv: NodeJS.ProcessEnv = {
           PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-          USER: process.env.USER ?? 'sandboxed',
+          USER: confined ? 'sandboxed' : (process.env.USER ?? 'sandboxed'),
           LANG: 'C.UTF-8',
           SANDBOXIE_BOX: box.name,
           SANDBOXIE_ROOT: boxRoot,
           SANDBOXIE_TRIGGER: hookType,
         };
-        const child = spawn(baseBin, args, {
-          cwd: DATA_ROOT,
+        const sandboxHome = path.join(boxRoot, 'home');
+        const plan = confined
+          ? planIsolation({
+              boxName: box.name,
+              boxRoot,
+              sandboxHome,
+              options: box.options,
+              globalSettings: this.state.globalSettings,
+              bin: baseBin,
+              args,
+              capabilities: this.capabilities,
+            })
+          : null;
+        const child = spawn(plan ? plan.bin : baseBin, plan ? plan.args : args, {
+          cwd: confined ? sandboxHome : DATA_ROOT,
           env: hookEnv,
           shell: false,
           stdio: 'ignore',
@@ -1859,13 +1939,15 @@ export class SandboxEngine {
           operation: hookType,
           target: rawCmd,
           decision: 'allowed',
-          ruleApplied: `${hookType} host trigger`,
+          ruleApplied: confined ? `${hookType} confined trigger` : `${hookType} host trigger`,
         });
         this.appendSbieMessage(
           sbieCode,
           'info',
           box.name,
-          `Triggered ${hookType} for [${box.name}] (${baseBin}).`
+          confined
+            ? `Triggered ${hookType} for [${box.name}] (${baseBin}), confined in the box.`
+            : `Triggered ${hookType} for [${box.name}] (${baseBin}).`
         );
       } catch (err) {
         this.appendSbieMessage(
@@ -2371,7 +2453,7 @@ export class SandboxEngine {
     onExit?: (meta: SandboxProcess) => void
   ): SandboxProcess {
     assertSafeId(boxId, 'Sandbox ID');
-    const box = this.state.boxes.find((b) => b.id === boxId);
+    let box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
     if (!box.options.enabled) {
       this.appendSbieMessage('SBIE1301', 'error', box.name, `Blocked launch in disabled sandbox [${box.name}].`);
@@ -2390,6 +2472,32 @@ export class SandboxEngine {
     }
 
     const baseBin = path.basename(bin);
+    // A program that is named by its path is that program. The path was
+    // dropped before, so "/Volumes/USB/sleep" ran the "sleep" the PATH found.
+    const binPath = path.isAbsolute(bin) && fs.existsSync(bin) ? path.resolve(bin) : null;
+
+    // The global switches that redirect a program into another box.
+    const forced = this.forcedTargetBox(box, binPath);
+    let forcedReason: string | null = null;
+    if (forced && forced.box.id !== box.id) {
+      this.appendSbieMessage(
+        'SBIE1309',
+        'info',
+        forced.box.name,
+        `Program "${baseBin}" was redirected into [${forced.box.name}] by ${forced.reason}.`
+      );
+      box = forced.box;
+      forcedReason = `${forced.reason} -> ${box.name}`;
+      if (!box.options.enabled) {
+        this.appendSbieMessage(
+          'SBIE1301',
+          'error',
+          box.name,
+          `Blocked launch in disabled sandbox [${box.name}].`
+        );
+        throw new Error(`Sandbox "${box.name}" is currently disabled.`);
+      }
+    }
 
     // Enforce ProcessLimit if configured (> 0)
     const activeInBox = Array.from(this.liveProcesses.values()).filter(
@@ -2582,10 +2690,13 @@ export class SandboxEngine {
       sandboxHome,
       options: box.options,
       globalSettings: this.state.globalSettings,
-      bin: baseBin,
+      bin: binPath ?? baseBin,
       args,
       capabilities: this.capabilities,
     });
+    if (forcedReason) {
+      plan.enforced.push(`program redirected into [${box.name}] by ${forcedReason}`);
+    }
     // Strict shell: false prevents shell command injection
     const child = spawn(plan.bin, plan.args, {
       cwd: sandboxHome,

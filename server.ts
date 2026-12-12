@@ -558,7 +558,11 @@ export async function createSandmanServer(options?: {
   );
   const isProd =
     fs.existsSync(distDir) &&
-    (process.env.NODE_ENV === 'production' || process.env.ELECTRON_RUN === '1');
+    (process.env.NODE_ENV === 'production' ||
+      process.env.ELECTRON_RUN === '1' ||
+      // The flag is what "npm start" uses: `NODE_ENV=production node ...` is
+      // POSIX shell syntax and does not run on Windows, and the app runs there.
+      process.argv.includes('--production'));
 
   if (isProd) {
     app.use(express.static(distDir));

@@ -746,7 +746,9 @@ function IsolationList({
       ) : (
         <ul className="space-y-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
           {items.map((item) => (
-            <li key={item}>• {item}</li>
+            <li key={item} className="break-all">
+              • {item}
+            </li>
           ))}
         </ul>
       )}
