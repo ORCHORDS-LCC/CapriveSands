@@ -16,7 +16,7 @@
   "type": "module",
   "main": "electron/main.mjs",
   "engines": {
-    "node": ">=20.20.2"
+    "node": "^20.20.2 || ^22.24.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
