@@ -345,6 +345,10 @@ export function buildSeatbeltProfile(input: {
   ];
   if (!input.allowNetwork) {
     lines.push('(deny network*)');
+    // A socket inside the box is not network access: an offline box still has to
+    // run a program that talks to itself over a local socket.
+    lines.push(`(allow network-outbound (remote unix-socket (subpath ${sbplString(input.boxRoot)})))`);
+    lines.push(`(allow network-bind (local unix-socket (subpath ${sbplString(input.boxRoot)})))`);
   } else {
     for (const blocked of input.blockedPorts) {
       if (blocked.port === 0) {
@@ -542,7 +546,9 @@ export function planIsolation(input: IsolationPlanInput): IsolationPlan {
     });
     enforced.push(`file-write confinement: ${boxRoot}`);
     enforced.push(
-      options.allowNetworkAccess ? 'network: allowed by policy' : 'network: denied (Seatbelt)'
+      options.allowNetworkAccess
+        ? 'network: allowed by policy'
+        : 'network: denied (Seatbelt), box-local sockets allowed'
     );
     for (const target of closedTargets) enforced.push(`ClosedFilePath: ${target.path}`);
     for (const blocked of blockedPorts) {

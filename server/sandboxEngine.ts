@@ -2660,6 +2660,11 @@ export class SandboxEngine {
       HOME: sandboxHome,
       TMPDIR: sandboxTmp,
       TEMP: sandboxTmp,
+      // Chromium's temp dir on macOS comes from NSTemporaryDirectory(), which ignores
+      // TMPDIR; MAC_CHROMIUM_TMPDIR is the override it reads first, so its singleton
+      // socket stays inside the box.
+      // https://chromium.googlesource.com/chromium/src/+/main/base/files/file_util_apple.mm (read 2026-12-13)
+      ...(process.platform === 'darwin' ? { MAC_CHROMIUM_TMPDIR: sandboxTmp } : {}),
       USER: 'sandboxed',
       LANG: 'C.UTF-8',
       SANDBOXIE_BOX: box.name,
@@ -2785,9 +2790,15 @@ export class SandboxEngine {
       );
     }
 
+    // Chromium reports why it could not start on stderr, and the 40-line tail scrolls
+    // past it, so the signature is matched as the chunks arrive.
+    let chromiumStartFailure: 'own-sandbox' | 'socket-dir' | 'profile-dir' | null = null;
     const pushLine = (chunk: Buffer, prefix = '') => {
-      const lines = chunk
-        .toString('utf-8')
+      const text = chunk.toString('utf-8');
+      if (text.includes('aperitif: Failed to initialize sandbox')) chromiumStartFailure = 'own-sandbox';
+      else if (text.includes('Failed to create socket directory')) chromiumStartFailure = 'socket-dir';
+      else if (text.includes('Could not open singleton lock')) chromiumStartFailure = 'profile-dir';
+      const lines = text
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
@@ -2810,6 +2821,30 @@ export class SandboxEngine {
       record.exited = true;
       // The child may have created or removed files while it ran.
       this.invalidateCaches();
+
+      // A Chromium-based program dies here in three ways the box can explain.
+      if (chromiumStartFailure === 'own-sandbox') {
+        this.appendSbieMessage(
+          'SBIE1310',
+          'warning',
+          box.name,
+          `Program [${baseBin}] could not start inside the box: its own sandbox cannot initialise inside a box. Start it with its sandbox disabled (--no-sandbox).`
+        );
+      } else if (chromiumStartFailure === 'socket-dir') {
+        this.appendSbieMessage(
+          'SBIE1310',
+          'warning',
+          box.name,
+          `Program [${baseBin}] could not start inside the box: its singleton socket directory is outside the box.`
+        );
+      } else if (chromiumStartFailure === 'profile-dir') {
+        this.appendSbieMessage(
+          'SBIE1310',
+          'warning',
+          box.name,
+          `Program [${baseBin}] could not start inside the box: its profile directory is the host's ~/Library, which the box denies. Start it with a profile directory inside the box (--user-data-dir).`
+        );
+      }
 
       this.appendTrace({
         boxId: box.id,

@@ -34,6 +34,11 @@ test('the Seatbelt profile confines writes and denies the requested paths', () =
   assert.match(profile, /\(deny file-write\*\)/);
   assert.match(profile, /\(allow file-write\* \(subpath "\/private\/tmp\/box"\)\)/);
   assert.match(profile, /\(deny network\*\)/);
+  assert.match(
+    profile,
+    /\(allow network-outbound \(remote unix-socket \(subpath "\/private\/tmp\/box"\)\)\)/
+  );
+  assert.match(profile, /\(allow network-bind \(local unix-socket \(subpath "\/private\/tmp\/box"\)\)\)/);
   assert.match(profile, /\(deny file-read\* file-write\* \(subpath "\/Users\/me\/\.ssh"\)\)/);
   // Seatbelt is last-match-wins: the allow for the box root must come after the deny.
   assert.ok(profile.indexOf('(deny file-write*)') < profile.indexOf('(allow file-write* (subpath'));
@@ -52,6 +57,7 @@ test('port blocks are emitted per protocol and quoted', () => {
   assert.match(profile, /\(deny network-outbound \(remote tcp "\*:445"\)\)/);
   assert.match(profile, /\(deny network-outbound \(remote udp "\*:137"\)\)/);
   assert.ok(!profile.includes('(deny network*)'));
+  assert.ok(!profile.includes('unix-socket'));
 });
 
 test('the bubblewrap command line isolates the box root', () => {
