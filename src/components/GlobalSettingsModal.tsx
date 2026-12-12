@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { useDesktopInfo } from '../desktop';
 import type {
   CompatibilityTemplateInfo,
   GlobalSettings,
@@ -172,6 +173,7 @@ export function GlobalSettingsModal({
   };
 
   const caps = platform.isolationCapabilities;
+  const desktopInfo = useDesktopInfo();
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
@@ -635,9 +637,15 @@ export function GlobalSettingsModal({
                 <div className="p-3 rounded border border-slate-200 dark:border-[#2C303A] bg-slate-50 dark:bg-[#14161A] font-mono text-xs space-y-1">
                   <div className="flex items-center gap-1.5 text-slate-500 mb-1">
                     <Terminal className="w-3.5 h-3.5" />
-                    <span>Electron Desktop Packaging (macOS .dmg · Windows .exe · Linux .AppImage/.deb):</span>
+                    <span>Desktop Runtime:</span>
                   </div>
-                  <div>npm install -D electron electron-builder</div>
+                  {desktopInfo ? (
+                    <div>
+                      Electron {desktopInfo.electronVersion} ({desktopInfo.platform} · {desktopInfo.arch})
+                    </div>
+                  ) : (
+                    <div>Web runtime — no desktop bridge</div>
+                  )}
                   <div>npm run electron:dev</div>
                   <div>npm run electron:dist</div>
                 </div>

@@ -8,6 +8,7 @@ import {
   Download,
   Eye,
   FileText,
+  FolderOpen,
   Info,
   Maximize2,
   Minimize2,
@@ -18,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { desktopBridge, revealInFileManager } from '../desktop';
 import {
   formatBytes,
   formatTime,
@@ -85,6 +87,9 @@ export function BottomDock({
   const [recoverySubTab, setRecoverySubTab] = useState<'queue' | 'history'>('queue');
   const [previewTarget, setPreviewTarget] = useState<{ boxId: string; path: string } | null>(null);
   const [previewText, setPreviewText] = useState('');
+  // THE DESKTOP SHELL can show a recovered file in the file manager; the web
+  // build cannot, and the button is only drawn where it can answer.
+  const canReveal = desktopBridge() !== undefined;
 
   useEffect(() => {
     if (!previewTarget) {
@@ -474,12 +479,13 @@ export function BottomDock({
                     <th className="py-1.5 px-3">File</th>
                     <th className="py-1.5 px-3">Mode</th>
                     <th className="py-1.5 px-3">Host Destination</th>
+                    <th className="py-1.5 px-3 text-right">Reveal</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-[#20232B]">
                   {recoveryHistory.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                      <td colSpan={6} className="py-8 text-center text-slate-500 dark:text-slate-400">
                         No files recovered to the host yet.
                       </td>
                     </tr>
@@ -498,6 +504,19 @@ export function BottomDock({
                         </td>
                         <td className="py-1.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[340px]">
                           {rec.destinationPath}
+                        </td>
+                        <td className="py-1.5 px-3 text-right whitespace-nowrap">
+                          {canReveal ? (
+                            <button
+                              type="button"
+                              onClick={() => void revealInFileManager(rec.destinationPath)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-[#2E333E] font-medium"
+                              title="Show the recovered file in the file manager"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              Reveal
+                            </button>
+                          ) : null}
                         </td>
                       </tr>
                     ))
