@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
+import { formatAccelerator } from '../shortcuts';
 import { SandmanLogo } from './SandmanLogo';
 
 type MenuKey = 'file' | 'sandbox' | 'view' | 'tools' | 'options' | 'help';
@@ -15,6 +16,7 @@ interface MenuBarProps {
   disableForcedPrograms: boolean;
   terminateHotkey: string;
   canRunInSelected: boolean;
+  canQuit: boolean;
   selectedBoxName: string;
   onNewBox: () => void;
   onDuplicateBox: () => void;
@@ -48,6 +50,7 @@ interface MenuBarProps {
   onOpenGlobalSettings: (tab?: 'general' | 'ui' | 'shell' | 'compat' | 'advanced') => void;
   onClearLogs: () => void;
   onOpenAbout: () => void;
+  onQuit: () => void;
 }
 
 export function MenuBar({
@@ -61,6 +64,7 @@ export function MenuBar({
   disableForcedPrograms,
   terminateHotkey,
   canRunInSelected,
+  canQuit,
   selectedBoxName,
   onNewBox,
   onDuplicateBox,
@@ -94,6 +98,7 @@ export function MenuBar({
   onOpenGlobalSettings,
   onClearLogs,
   onOpenAbout,
+  onQuit,
 }: MenuBarProps) {
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -144,6 +149,17 @@ export function MenuBar({
           <MenuItem label="Terminate All Programs" shortcut={terminateHotkey} danger onClick={() => act(onTerminateAll)} />
           <MenuSep />
           <MenuItem label="Refresh / Reload Boxes" shortcut="F5" onClick={() => act(onReload)} />
+          {canQuit && (
+            <>
+              <MenuSep />
+              <MenuItem
+                label="Quit CapriveSands"
+                shortcut={formatAccelerator('Ctrl+Q')}
+                danger
+                onClick={() => act(onQuit)}
+              />
+            </>
+          )}
         </MenuDropdown>
 
         <MenuDropdown

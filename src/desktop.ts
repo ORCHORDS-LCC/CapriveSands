@@ -19,6 +19,7 @@ export interface DesktopInfo {
 export interface CapriveSandsDesktop {
   isElectron: boolean;
   revealPath: (targetPath: string) => Promise<boolean>;
+  quitApp: () => Promise<boolean>;
   getDesktopInfo: () => Promise<DesktopInfo>;
 }
 
@@ -36,14 +37,25 @@ export function desktopBridge(): CapriveSandsDesktop | undefined {
 /**
  * SHOW A FILE IN THE FILE MANAGER.
  *
- * The desktop app answers false for a path outside its own recovery folder,
- * so a refused path is a refusal and not a crash.
+ * The desktop app answers false for a path outside its own folder, so a
+ * refused path is a refusal and not a crash.
  */
 export async function revealInFileManager(targetPath: string): Promise<boolean> {
   const bridge = desktopBridge();
   if (!bridge) return false;
   try {
     return await bridge.revealPath(targetPath);
+  } catch {
+    return false;
+  }
+}
+
+/** END THE DESKTOP APP. The web build cannot, and says so. */
+export async function quitApp(): Promise<boolean> {
+  const bridge = desktopBridge();
+  if (!bridge) return false;
+  try {
+    return await bridge.quitApp();
   } catch {
     return false;
   }

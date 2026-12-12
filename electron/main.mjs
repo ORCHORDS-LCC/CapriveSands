@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,7 +18,6 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
  * it is loaded and not when it is used.
  */
 const DATA_ROOT = path.join(app.getPath('userData'), '.sandboxman');
-const RECOVERED_ROOT = path.join(DATA_ROOT, 'recovered');
 
 /**
  * THE APP ICON.
@@ -287,16 +286,68 @@ function setupTray() {
   tray.setContextMenu(menu);
 }
 
+/** THE PATH A LINK REALLY NAMES, when the path exists. */
+function realPathOrNull(targetPath) {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+/** IS THIS A DIRECTORY? A path that is gone is not one. */
+function isDirectory(targetPath) {
+  try {
+    return statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * THE FOLDERS THE APP MAY OPEN.
+ *
+ * Its own folder, and the folder the recovery is sent to - the .ini can point
+ * the recovery somewhere else, and a recovered file the console cannot show is
+ * a file the person cannot get to.
+ */
+function allowedRoots() {
+  const roots = [DATA_ROOT];
+  const recovery = settings?.defaultRecoveryFolder;
+  if (typeof recovery === 'string' && path.isAbsolute(recovery)) {
+    roots.push(recovery);
+  }
+  return roots.map((root) => realPathOrNull(root) ?? root);
+}
+
 function registerIpc() {
   ipcMain.handle('caprivesands:reveal-path', async (_event, targetPath) => {
     if (typeof targetPath !== 'string' || targetPath.length === 0) {
       return false;
     }
     const resolved = path.resolve(targetPath);
-    if (!resolved.startsWith(RECOVERED_ROOT + path.sep)) {
+    // The app's own folder and the recovery folder, and nothing else. A link
+    // inside them that points out of them is refused too - the path that is
+    // opened is the path the link really names.
+    const real = realPathOrNull(resolved) ?? resolved;
+    const allowed = allowedRoots().some(
+      (root) => real === root || real.startsWith(root + path.sep),
+    );
+    if (!allowed) {
       return false;
     }
-    shell.showItemInFolder(resolved);
+    // A directory is opened; a file is shown in the folder that holds it.
+    if (isDirectory(real)) {
+      const failure = await shell.openPath(real);
+      return failure === '';
+    }
+    shell.showItemInFolder(real);
+    return true;
+  });
+
+  ipcMain.handle('caprivesands:quit', async () => {
+    app.isQuitting = true;
+    app.quit();
     return true;
   });
 
@@ -335,6 +386,14 @@ app.whenReady().then(async () => {
       mainWindow.show();
     }
   });
+});
+
+// A quit that comes from anywhere - the system's quit event, the tray, the
+// console's own menu - ends the app. MEASURED 2026-12-12: without this the
+// window's close handler hid the window instead, so the app could not be quit
+// at all while "minimize to tray" was on.
+app.on('before-quit', () => {
+  app.isQuitting = true;
 });
 
 app.on('will-quit', () => {

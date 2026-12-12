@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from './api';
+import { desktopBridge, quitApp, revealInFileManager } from './desktop';
 import { acceleratorMatches, formatAccelerator } from './shortcuts';
 import { ActionToolbar } from './components/ActionToolbar';
 import { BottomDock } from './components/BottomDock';
@@ -222,14 +223,22 @@ export default function App() {
     notify(`Renamed sandbox "${boxId}" -> "${res.box.name}".`);
   };
 
-  const handleOpenBoxDir = (box: SandboxSummary) => {
+  const handleOpenBoxDir = async (box: SandboxSummary) => {
     setSelectedBoxId(box.id);
     setViewMode('advanced');
     setDockTab('explorer');
     const dir = platformInfo?.workspaceRoot
       ? `${platformInfo.workspaceRoot}/boxes/${box.name}`
       : `.sandboxman/boxes/${box.name}`;
-    notify(`Box directory: ${dir}`);
+    // The desktop shell opens the folder; the web build can only say where it is.
+    const opened = await revealInFileManager(dir);
+    if (opened) {
+      notify(`Opened ${dir}.`);
+    } else if (desktopBridge()) {
+      notify(`The desktop shell would not open ${dir}.`);
+    } else {
+      notify(`Box directory: ${dir}`);
+    }
   };
 
   const handleResetConfig = async () => {
@@ -325,6 +334,13 @@ export default function App() {
   // global shortcut, and the console takes the same keys here.
   const terminateAccelerator = globalSettings?.hotkeyTerminateAll ?? 'Ctrl+Shift+X';
 
+  // The desktop shell can end the app; the web build cannot.
+  const canQuit = desktopBridge() !== undefined;
+
+  const handleQuit = () => {
+    void quitApp();
+  };
+
   // SandMan global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -337,6 +353,13 @@ export default function App() {
       if (e.key === 'F5') {
         e.preventDefault();
         refreshAll().then(() => notify('Reloaded sandboxes and Sandboxie.ini.')).catch(() => {});
+        return;
+      }
+      // The desktop shell has no screen menu bar of its own, so the console
+      // takes the quit key. The web build keeps the browser's own.
+      if (canQuit && mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        handleQuit();
         return;
       }
       if (isInput) return;
@@ -354,7 +377,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [refreshAll, notify, handleTerminateAll, terminateAccelerator]);
+  }, [refreshAll, notify, handleTerminateAll, terminateAccelerator, canQuit]);
 
   const handleEmptyBox = async (boxId: string) => {
     try {
@@ -501,6 +524,7 @@ export default function App() {
         disableForcedPrograms={globalSettings?.disableForcedPrograms ?? false}
         terminateHotkey={formatAccelerator(terminateAccelerator)}
         canRunInSelected={Boolean(selectedBox && selectedBox.options.enabled)}
+        canQuit={canQuit}
         selectedBoxName={selectedBox?.name ?? 'DefaultBox'}
         onNewBox={() => setNewBoxOpen(true)}
         onDuplicateBox={() => setDuplicateOpen(true)}
@@ -564,6 +588,7 @@ export default function App() {
           notify('Cleared diagnostic logs.');
         }}
         onOpenAbout={() => setAboutOpen(true)}
+        onQuit={handleQuit}
       />
 
       {showToolbar && (
