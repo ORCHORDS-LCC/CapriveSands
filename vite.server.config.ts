@@ -23,6 +23,9 @@ import { defineConfig } from 'vite';
  * unpackaged app resolves them from.
  */
 export default defineConfig({
+  // The server serves the renderer from `dist`, so it has no use for `public/`.
+  // Copying it in would ship the app icons a second time, inside the bundle.
+  publicDir: false,
   build: {
     ssr: 'server.ts',
     outDir: 'dist-server',

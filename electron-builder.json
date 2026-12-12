@@ -1,7 +1,6 @@
 {
   "appId": "com.caprivesands.desktop",
   "productName": "CapriveSands",
-  "icon": "public/sands-icon.png",
   "directories": {
     "output": "dist-electron"
   },
@@ -13,13 +12,16 @@
   ],
   "mac": {
     "category": "public.app-category.developer-tools",
-    "target": ["dmg", "zip"]
+    "target": ["dmg", "zip"],
+    "icon": "public/sands-icon.icns"
   },
   "win": {
-    "target": ["nsis", "portable"]
+    "target": ["nsis", "portable"],
+    "icon": "public/sands-icon.ico"
   },
   "linux": {
     "category": "Utility",
-    "target": ["AppImage", "deb"]
+    "target": ["AppImage", "deb"],
+    "icon": "resources/icons"
   }
 }
