@@ -80,3 +80,57 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Build the server bundle
+        run: npm run build:server
+
+      # THE SERVER BUNDLE IS WHAT THE DESKTOP APP LOADS, and the app has no
+      # TypeScript loader: it loads `dist-server/server.cjs`. The bundle was
+      # broken once (the server used a TypeScript parameter property, which
+      # node's type stripping refuses), and nothing in the tree noticed,
+      # because the tests load the server through tsx. This step loads it the
+      # way the app does, on the oldest supported Node.
+      - name: The server bundle loads on this Node
+        run: node -e "const m = require('./dist-server/server.cjs'); if (typeof m.createSandmanServer !== 'function') { throw new Error('the server bundle does not export createSandmanServer'); } console.log('the server bundle loads');"
+
+  # THE DESKTOP APP, PACKAGED.
+  #
+  # The console is an Electron app first (`main` is electron/main.mjs), and
+  # the desktop build was never in the checks: the tools it needs were not
+  # even declared, so `npm run electron:pack` failed with "electron-builder:
+  # command not found" and nobody saw it. This job packages the app, so a
+  # broken desktop build fails the run instead of waiting to be noticed.
+  #
+  # One lane is enough: the packaging does not depend on the Node line, and
+  # the Electron download is the slow part.
+  desktop-package:
+    name: desktop-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22.24.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the renderer and the server
+        run: npm run build && npm run build:server
+
+      - name: Package the desktop app
+        run: npx electron-builder --dir --linux
+
+      # The build has to leave an app behind, not just exit without a word.
+      - name: The desktop app is there
+        run: |
+          test -d dist-electron/linux-unpacked
+          test -n "$(find dist-electron/linux-unpacked -maxdepth 1 -type f -perm -u+x -print -quit)"
+          ls -la dist-electron/linux-unpacked | head -20
