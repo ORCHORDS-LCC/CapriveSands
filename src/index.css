@@ -25,6 +25,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The desktop window has no title bar of its own, so the console's own bar is
+ * what the window is dragged by. The menus and buttons inside it say
+ * `no-drag`, or a click on them would move the window instead.
+ */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

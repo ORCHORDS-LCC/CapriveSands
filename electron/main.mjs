@@ -1,5 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +20,61 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DATA_ROOT = path.join(app.getPath('userData'), '.sandboxman');
 const RECOVERED_ROOT = path.join(DATA_ROOT, 'recovered');
 
+/**
+ * THE APP ICON.
+ *
+ * It is the PNG, not the SVG: Electron's `nativeImage` reads PNG and JPEG,
+ * and an SVG comes back EMPTY - the tray was drawn with no icon at all, and
+ * the window icon on Windows and Linux was nothing. MEASURED 2026-12-12:
+ * `nativeImage.createFromPath('public/sands-icon.svg')` answers
+ * `{ empty: true, size: { width: 0, height: 0 } }`.
+ *
+ * The PNG lives in `public/`, and the renderer build copies `public/` into
+ * `dist/`, so the packaged app has it inside its own archive and the path
+ * is the same in both runs: the app's own folder.
+ */
+const ICON_PATH = path.join(app.getAppPath(), 'dist', 'sands-icon.png');
+
+/**
+ * THE TRAY ICON.
+ *
+ * The menu bar draws small images, and a big one is not drawn at all, so the
+ * tray has its own mark. It is a TEMPLATE image - black on transparent - so
+ * macOS paints it in the menu bar's own colour and it stays readable in light
+ * and in dark. The path names the one-times image; Electron picks the
+ * `@2x` one next to it on a retina display.
+ */
+const TRAY_ICON_PATH = path.join(app.getAppPath(), 'dist', 'tray-icon.png');
+
+/**
+ * THE ICON, AS AN IMAGE.
+ *
+ * The bytes are read through Node's `fs`, which Electron patches to read
+ * inside the app's asar archive, and the image is made from the buffer.
+ * MEASURED 2026-12-12: `nativeImage.createFromPath` reads the same file out
+ * of the archive as well.
+ */
+function loadIcon() {
+  try {
+    return nativeImage.createFromBuffer(readFileSync(ICON_PATH));
+  } catch {
+    return nativeImage.createEmpty();
+  }
+}
+
+function loadTrayIcon() {
+  try {
+    const image = nativeImage.createFromPath(TRAY_ICON_PATH);
+    if (image.isEmpty()) {
+      return nativeImage.createEmpty();
+    }
+    image.setTemplateImage(true);
+    return image;
+  } catch {
+    return nativeImage.createEmpty();
+  }
+}
+
 let mainWindow = null;
 let tray = null;
 let serverUrl = 'http://127.0.0.1:3000';
@@ -36,24 +92,49 @@ async function startEmbeddedBackend() {
   // app ships no TypeScript loader, and node's own type stripping refuses the
   // parameter properties this server uses.
   const { createSandmanServer } = require('../dist-server/server.cjs');
-  const { port: boundPort } = await createSandmanServer({
-    port,
-    host: '127.0.0.1',
-    runtimeMode: 'electron',
-  });
-  serverUrl = `http://127.0.0.1:${boundPort}`;
+  try {
+    const { port: boundPort } = await createSandmanServer({
+      port,
+      host: '127.0.0.1',
+      runtimeMode: 'electron',
+    });
+    serverUrl = `http://127.0.0.1:${boundPort}`;
+  } catch (error) {
+    // MEASURED 2026-12-12: a second copy of the app answered nothing and sat
+    // there with an unhandled rejection ("EADDRINUSE: address already in use
+    // 127.0.0.1:34712"), and the window loaded a port nobody was serving.
+    dialog.showErrorBox(
+      'CapriveSands could not start',
+      `The console's own server could not listen on port ${port}.\n\n${error.message}\n\nAnother copy of CapriveSands is probably already running.`,
+    );
+    app.exit(1);
+  }
 }
 
+/**
+ * THE WINDOW HAS NO CHROME OF ITS OWN.
+ *
+ * The console draws its own bar - the brand, the six menus, the run button -
+ * and macOS was drawing a second one over the top of it: the traffic lights
+ * sat on the brand's letters, and the system menu bar floated at the top of
+ * the screen with a second copy of File/Edit/View. MEASURED 2026-12-12:
+ * with `titleBarStyle: 'hiddenInset'` the lights were drawn over the word
+ * "CapriveSands" in the window's own header.
+ *
+ * So the window is frameless and the application menu is empty, and the
+ * window is moved by dragging the app's own bar. The app keeps its dock
+ * icon: an empty application menu is enough to clear the screen's menu bar,
+ * and `LSUIElement` would have taken the dock icon with it.
+ */
 function createWindow() {
-  const iconPath = path.join(PROJECT_ROOT, 'public', 'sands-icon.svg');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1080,
     minHeight: 700,
     backgroundColor: '#191B20',
-    icon: iconPath,
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    icon: loadIcon(),
+    frame: false,
     title: 'CapriveSands',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -90,8 +171,7 @@ function createWindow() {
 }
 
 function setupTray() {
-  const iconPath = path.join(PROJECT_ROOT, 'public', 'sands-icon.svg');
-  const icon = nativeImage.createFromPath(iconPath);
+  const icon = loadTrayIcon();
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
   tray.setToolTip('CapriveSands');
 
@@ -152,10 +232,22 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  // The console has its own menus, drawn in its own window, so the app's
+  // application menu is emptied out of the screen's menu bar.
+  //
+  // The menu is not empty-empty: when macOS activates the app itself (the
+  // app is launched from the Dock or the Finder), Electron puts its default
+  // menu back if the application menu holds nothing, and the screen's menu
+  // bar grows a second copy of File/Edit/View. MEASURED 2026-12-12: launched
+  // from a terminal the bar was empty, launched from the Finder it showed
+  // "CapriveSands File Edit View Window". One hidden item is enough to keep
+  // the bar clear.
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu', visible: false }]));
   await startEmbeddedBackend();
   registerIpc();
   createWindow();
   setupTray();
+  app.focus({ steal: true });
 
   globalShortcut.register('CommandOrControl+Shift+X', async () => {
     try {

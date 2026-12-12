@@ -121,7 +121,7 @@ export function MenuBar({
   return (
     <header
       ref={barRef}
-      className="h-9 px-3.5 border-b border-slate-200 dark:border-[#2B2F39] bg-white dark:bg-[#23262E] flex items-center justify-between gap-8 select-none shrink-0 z-30"
+      className="h-9 px-3.5 border-b border-slate-200 dark:border-[#2B2F39] bg-white dark:bg-[#23262E] flex items-center justify-between gap-8 select-none shrink-0 z-30 titlebar-drag"
     >
       {/* Zone 1: Brand Title */}
       <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
@@ -132,7 +132,7 @@ export function MenuBar({
       </div>
 
       {/* Zone 2: Exact 6 SandMan Top-Level Menus (File, Sandbox, View, Tools, Options, Help) */}
-      <nav className="flex items-center gap-0.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+      <nav className="flex items-center gap-0.5 text-xs font-medium text-slate-700 dark:text-slate-200 titlebar-no-drag">
         <MenuDropdown
           label="File"
           isOpen={openMenu === 'file'}
@@ -252,7 +252,7 @@ export function MenuBar({
       </nav>
 
       {/* Zone 3: Single Primary Action */}
-      <div className="shrink-0">
+      <div className="shrink-0 titlebar-no-drag">
         <button
           type="button"
           disabled={!canRunInSelected}
