@@ -55,7 +55,19 @@ interface LiveProcessRecord {
   exited: boolean;
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), '.sandboxman');
+/**
+ * THE DATA ROOT.
+ *
+ * The boxes, the snapshots, the recovered files, the state and the INI live
+ * here. It is the working directory by default, and the desktop app names it
+ * instead: a packaged app is launched from wherever the person started it
+ * (Finder starts an app in `/`), so a path built from the working directory
+ * puts the data in the wrong place - or in a place the app cannot write to.
+ * The desktop app sets `CAPRIVESANDS_DATA_DIR` before it loads the server.
+ */
+const DATA_ROOT = path.resolve(
+  process.env.CAPRIVESANDS_DATA_DIR ?? path.join(process.cwd(), '.sandboxman')
+);
 const BOXES_DIR = path.join(DATA_ROOT, 'boxes');
 const SNAPSHOTS_DIR = path.join(DATA_ROOT, 'snapshots');
 const RECOVERED_DIR = path.join(DATA_ROOT, 'recovered');
@@ -153,7 +165,7 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
-export function assertSafeId(value: string, label = 'Identifier'): string {
+function assertSafeId(value: string, label = 'Identifier'): string {
   if (!SAFE_ID_REGEX.test(value)) {
     throw new Error(`${label} must be 1–64 alphanumeric, hyphen, or underscore characters.`);
   }

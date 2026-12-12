@@ -539,8 +539,26 @@ export async function createSandmanServer(options?: {
     res.status(404).json({ error: 'Unknown API endpoint.' });
   });
 
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  /**
+   * THE BUILT RENDERER.
+   *
+   * It is served from the working directory by default, and the desktop app
+   * names it instead: a packaged app is launched from wherever the person
+   * started it (Finder starts an app in `/`), so `dist` under the working
+   * directory is not there and the window would be blank. The desktop app
+   * sets `CAPRIVESANDS_STATIC_DIR` before it loads the server.
+   *
+   * The desktop app is a production runtime even when NODE_ENV is not set -
+   * a packaged app has no NODE_ENV at all - so `ELECTRON_RUN` counts as
+   * production here. Without that, the packaged app tried to start a Vite
+   * development server instead of serving the bundle.
+   */
+  const distDir = path.resolve(
+    process.env.CAPRIVESANDS_STATIC_DIR ?? path.join(process.cwd(), 'dist')
+  );
+  const isProd =
+    fs.existsSync(distDir) &&
+    (process.env.NODE_ENV === 'production' || process.env.ELECTRON_RUN === '1');
 
   if (isProd) {
     app.use(express.static(distDir));
@@ -583,11 +601,17 @@ export async function createSandmanServer(options?: {
   );
 }
 
+/**
+ * IS THIS THE SERVER BEING STARTED, OR IS IT BEING LOADED?
+ *
+ * Both names count: the TypeScript source (`server.ts`, the development path)
+ * and the bundled JavaScript (`dist-server/server.cjs`, the packaged path).
+ */
 const isDirectExecution =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
   process.argv[1] &&
-  path.resolve(process.argv[1]).endsWith('server.ts');
+  /(^|[\\/])server\.(ts|cjs|js)$/.test(path.resolve(process.argv[1]));
 
 if (isDirectExecution && !process.env.ELECTRON_IMPORTED) {
   createSandmanServer().catch((err) => {

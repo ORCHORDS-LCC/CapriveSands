@@ -1,10 +1,23 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const RECOVERED_ROOT = path.resolve(PROJECT_ROOT, '.sandboxman', 'recovered');
+
+/**
+ * WHERE THE APP KEEPS ITS DATA.
+ *
+ * A packaged app is launched from wherever the person started it - Finder
+ * starts an app in `/` - so the working directory is not a place to keep
+ * anything. The data goes to the app's own folder, and the server is told
+ * where that is before it is loaded, because the server reads the folder when
+ * it is loaded and not when it is used.
+ */
+const DATA_ROOT = path.join(app.getPath('userData'), '.sandboxman');
+const RECOVERED_ROOT = path.join(DATA_ROOT, 'recovered');
 
 let mainWindow = null;
 let tray = null;
@@ -13,9 +26,16 @@ let serverUrl = 'http://127.0.0.1:3000';
 async function startEmbeddedBackend() {
   process.env.ELECTRON_RUN = '1';
   process.env.ELECTRON_IMPORTED = '1';
+  process.env.CAPRIVESANDS_DATA_DIR = DATA_ROOT;
+  process.env.CAPRIVESANDS_STATIC_DIR = app.isPackaged
+    ? path.join(app.getAppPath(), 'dist')
+    : path.join(PROJECT_ROOT, 'dist');
 
   const port = process.env.NODE_ENV === 'development' ? 3000 : 34712;
-  const { createSandmanServer } = await import('../server.ts');
+  // The server is bundled to JavaScript (`npm run build:server`): a packaged
+  // app ships no TypeScript loader, and node's own type stripping refuses the
+  // parameter properties this server uses.
+  const { createSandmanServer } = require('../dist-server/server.cjs');
   const { port: boundPort } = await createSandmanServer({
     port,
     host: '127.0.0.1',
