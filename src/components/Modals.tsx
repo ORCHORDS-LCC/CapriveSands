@@ -34,6 +34,7 @@ import {
   type SnapshotInfo,
 } from '../types';
 import { SandmanLogo } from './SandmanLogo';
+import { useEscapeToClose } from '../useEscapeToClose';
 
 export function NewBoxModal({
   open,
@@ -58,6 +59,7 @@ export function NewBoxModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEscapeToClose(onClose);
   if (!open) return null;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -88,7 +90,7 @@ export function NewBoxModal({
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Create New Sandbox
           </h2>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -224,7 +226,7 @@ export function DuplicateBoxModal({
       <div className="w-full max-w-md rounded border border-slate-300 dark:border-[#343946] bg-white dark:bg-[#1E2128] shadow-2xl">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2C303A] flex items-center justify-between bg-slate-50 dark:bg-[#23262E]">
           <h2 className="text-sm font-semibold">Duplicate Sandbox — {sourceBox.name}</h2>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -316,7 +318,7 @@ export function SnapshotModal({
       <div className="w-full max-w-3xl rounded border border-slate-300 dark:border-[#343946] bg-white dark:bg-[#1E2128] shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2C303A] flex items-center justify-between bg-slate-50 dark:bg-[#23262E]">
           <h2 className="text-sm font-semibold">Snapshot Manager — {box.name}</h2>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -521,7 +523,7 @@ export function RunProgramModal({
       <div className="w-full max-w-lg rounded border border-slate-300 dark:border-[#343946] bg-white dark:bg-[#1E2128] shadow-2xl">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2C303A] flex items-center justify-between bg-slate-50 dark:bg-[#23262E]">
           <h2 className="text-sm font-semibold">Run Sandboxed Program</h2>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -692,7 +694,7 @@ export function ProcessOutputModal({
             <Terminal className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
             <span>Process Inspector — {proc.imageName} (PID {proc.pid})</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -769,7 +771,7 @@ export function AboutModal({ open, onClose }: { open: boolean; onClose: () => vo
               <p className="text-[11px] text-slate-500">Cross-Platform Sandboxie-Plus Console</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -806,6 +808,7 @@ export function ConfirmModal({
   onCancel: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  useEscapeToClose(onCancel);
   if (!open) return null;
 
   return (
@@ -891,7 +894,7 @@ export function RenameBoxModal({
       <div className="w-full max-w-md rounded border border-slate-300 dark:border-[#343946] bg-white dark:bg-[#1E2128] shadow-2xl">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2C303A] flex items-center justify-between bg-slate-50 dark:bg-[#23262E]">
           <h2 className="text-sm font-semibold">Rename Sandbox — {box.name}</h2>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1000,7 +1003,7 @@ export function CreateShortcutModal({
             <ExternalLink className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
             <span>Create Desktop Shortcut — {box.name}</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1109,7 +1112,7 @@ export function ServiceStatusModal({
             <Activity className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
             <span>SbieSvc Service & Driver Maintenance</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1232,7 +1235,7 @@ export function DiagnosticBundleModal({
             <Activity className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
             <span>Diagnostic Evidence Bundle (REA / MCP JSON)</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1358,7 +1361,7 @@ export function ImportBoxModal({
             <Upload className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
             <span>Import Sandbox Archive (.caprivesands-box.json)</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white" aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useEscapeToClose } from '../useEscapeToClose';
 import {
   Activity,
   AppWindow,
@@ -145,6 +146,7 @@ export function BoxOptionsModal({ open, box, onClose, onSave }: BoxOptionsModalP
   const [netAddr, setNetAddr] = useState('*');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
+  useEscapeToClose(onClose);
   if (!open) return null;
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify(box.options);
@@ -226,7 +228,7 @@ export function BoxOptionsModal({ open, box, onClose, onSave }: BoxOptionsModalP
             type="button"
             onClick={requestClose}
             className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
-          >
+           aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>

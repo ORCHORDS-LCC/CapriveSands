@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useDesktopInfo } from '../desktop';
+import { useEscapeToClose } from '../useEscapeToClose';
 import type {
   CompatibilityTemplateInfo,
   GlobalSettings,
@@ -127,6 +128,7 @@ export function GlobalSettingsModal({
   // "Rendered more hooks than during the previous render".
   const desktopInfo = useDesktopInfo();
 
+  useEscapeToClose(onClose);
   if (!open || !settings || !platform) return null;
 
   const handleSaveIni = async () => {
@@ -192,7 +194,7 @@ export function GlobalSettingsModal({
             type="button"
             onClick={onClose}
             className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
-          >
+           aria-label="Close" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
