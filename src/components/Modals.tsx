@@ -699,11 +699,57 @@ export function ProcessOutputModal({
         <div className="p-4 space-y-3 text-xs">
           <div className="font-mono text-slate-500 break-all">{proc.command}</div>
           <div className="text-[11px] text-slate-500">Backend: {proc.isolationBackend}</div>
+          <div className="grid md:grid-cols-2 gap-3">
+            <IsolationList
+              title="Enforced"
+              tone="enforced"
+              items={proc.isolationEnforced ?? []}
+            />
+            <IsolationList
+              title="Not enforced"
+              tone="gap"
+              items={proc.isolationNotEnforced ?? []}
+            />
+          </div>
           <pre className="p-3 rounded border border-slate-200 dark:border-[#2C303A] bg-slate-50 dark:bg-[#14161A] font-mono text-xs overflow-auto max-h-72 leading-relaxed">
             {proc.outputTail.length > 0 ? proc.outputTail.join('\n') : '(No stdout/stderr lines captured)'}
           </pre>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** WHAT THE ENGINE ENFORCED, AND WHAT IT KEPT BUT DID NOT ENFORCE. */
+function IsolationList({
+  title,
+  tone,
+  items,
+}: {
+  title: string;
+  tone: 'enforced' | 'gap';
+  items: string[];
+}) {
+  return (
+    <div className="rounded border border-slate-200 dark:border-[#2C303A] bg-slate-50 dark:bg-[#14161A] p-2">
+      <div
+        className={`text-[11px] font-semibold mb-1 ${
+          tone === 'enforced'
+            ? 'text-emerald-700 dark:text-emerald-400'
+            : 'text-amber-700 dark:text-amber-400'
+        }`}
+      >
+        {title}
+      </div>
+      {items.length === 0 ? (
+        <div className="text-[11px] text-slate-500">Nothing reported.</div>
+      ) : (
+        <ul className="space-y-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+          {items.map((item) => (
+            <li key={item}>• {item}</li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

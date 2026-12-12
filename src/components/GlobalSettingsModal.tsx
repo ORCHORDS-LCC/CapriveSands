@@ -120,6 +120,13 @@ export function GlobalSettingsModal({
       .catch(() => {});
   }, [open, tab, launcherBoxId, launcherOs]);
 
+  // The hook has to run before the early return below: a hook that is called
+  // only when the modal is open changes the number of hooks between renders,
+  // and React tears the whole console down when it sees that.
+  // MEASURED 2026-12-12: opening this modal white-screened the console with
+  // "Rendered more hooks than during the previous render".
+  const desktopInfo = useDesktopInfo();
+
   if (!open || !settings || !platform) return null;
 
   const handleSaveIni = async () => {
@@ -173,7 +180,6 @@ export function GlobalSettingsModal({
   };
 
   const caps = platform.isolationCapabilities;
-  const desktopInfo = useDesktopInfo();
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
@@ -223,14 +229,14 @@ export function GlobalSettingsModal({
 
                 <div className="divide-y divide-slate-100 dark:divide-[#272B35]">
                   <SettingToggle
-                    title="Alert on Unboxed Program Start (AlertProcessStart)"
-                    desc="Emit SBIE diagnostic alerts when tracked binaries run outside any box."
+                    title="Alert on Program Start (AlertProcessStart)"
+                    desc="Write an SBIE1300 message when a program starts inside a box."
                     checked={settings.alertProcessStart}
                     onChange={(v) => onSaveSettings({ alertProcessStart: v })}
                   />
                   <SettingToggle
                     title="Block Unboxed Child Processes (BlockUnboxedChildren)"
-                    desc="Enforce strict containment on child process spawns across boxes."
+                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
                     checked={settings.blockUnboxedChildren}
                     onChange={(v) => onSaveSettings({ blockUnboxedChildren: v })}
                   />
@@ -242,25 +248,25 @@ export function GlobalSettingsModal({
                   />
                   <SettingToggle
                     title="Lock Configuration to Admins Only (EditAdminOnly)"
-                    desc="Write EditAdminOnly=y into [GlobalSettings] of Sandboxie.ini to restrict non-admin edits."
+                    desc="Locks the console's own Sandboxie.ini editor: with the lock on, that editor cannot save. The settings here still can."
                     checked={settings.editAdminOnly}
                     onChange={(v) => onSaveSettings({ editAdminOnly: v })}
                   />
                   <SettingToggle
                     title="Force Mark-of-the-Web Downloads (ForceMarkOfTheWeb)"
-                    desc="Automatically confine downloaded binaries carrying Zone.Identifier metadata into the designated web box."
+                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
                     checked={settings.forceMarkOfTheWeb}
                     onChange={(v) => onSaveSettings({ forceMarkOfTheWeb: v })}
                   />
                   <SettingToggle
                     title="Force Removable USB Programs (ForceUsbDrives)"
-                    desc="Redirect programs launched from mounted removable USB drives into the designated USB sandbox."
+                    desc="Stored and written to Sandboxie.ini. This build does not enforce it, and the Process Inspector says so."
                     checked={settings.forceUsbDrives}
                     onChange={(v) => onSaveSettings({ forceUsbDrives: v })}
                   />
                   <SettingToggle
                     title="Pause Forcing Programs (DisableForcedPrograms)"
-                    desc="Temporarily pause automatic ForceProcess, ForceFolder, and ForceChildren redirects across all boxes for this session."
+                    desc="Records the pause in Sandboxie.ini and in the launch policy line. The force rules themselves are declared only in this build."
                     checked={settings.disableForcedPrograms}
                     onChange={(v) => onSaveSettings({ disableForcedPrograms: v })}
                   />

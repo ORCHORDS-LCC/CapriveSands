@@ -158,10 +158,13 @@ export default function App() {
     processes.some((p) => p.status === 'running' || p.status === 'suspended') ||
     boxes.some((b) => b.runningCount > 0);
   useEffect(() => {
-    if (!hasRunning) return;
+    // The console is the app's whole window, so it watches the engine: often
+    // while something runs, and slowly always. Without the slow beat a
+    // program that started outside the console - an AutoExec, a launcher
+    // script, another client of the API - stayed invisible until F5.
     const timer = setInterval(() => {
       refreshAll().catch(() => {});
-    }, 1500);
+    }, hasRunning ? 1500 : 5000);
     return () => clearInterval(timer);
   }, [hasRunning, refreshAll]);
 

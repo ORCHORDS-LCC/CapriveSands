@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { BoxOptions, HostPlatformInfo, IsolationRule, NetworkAccessRule } from './types.ts';
+import type {
+  BoxOptions,
+  GlobalSettings,
+  HostPlatformInfo,
+  IsolationRule,
+  NetworkAccessRule,
+} from './types.ts';
 
 /**
  * Kernel-backed process isolation.
@@ -43,6 +49,8 @@ export interface IsolationPlanInput {
   boxRoot: string;
   sandboxHome: string;
   options: BoxOptions;
+  /** The switches that are global rather than per box. */
+  globalSettings?: GlobalSettings;
   bin: string;
   args: string[];
   capabilities: HostPlatformInfo['isolationCapabilities'];
@@ -475,6 +483,30 @@ function describeDeclaredOnly(options: BoxOptions, notEnforced: string[]) {
   }
 }
 
+/**
+ * THE GLOBAL SWITCHES THIS BUILD DOES NOT ENFORCE.
+ *
+ * The box directives above are stored, shown and reported; the global switches
+ * are the same kind of promise, and they were stored and shown and reported
+ * nowhere - the console had no way to learn that a switch it offered was a
+ * switch the engine keeps.
+ */
+function describeGlobalGaps(globalSettings: GlobalSettings | undefined, notEnforced: string[]) {
+  if (!globalSettings) return;
+  if (globalSettings.blockUnboxedChildren) {
+    notEnforced.push('BlockUnboxedChildren (declared only)');
+  }
+  if (globalSettings.forceMarkOfTheWeb) {
+    notEnforced.push(`ForceMarkOfTheWeb -> ${globalSettings.markOfTheWebBox} (declared only)`);
+  }
+  if (globalSettings.forceUsbDrives) {
+    notEnforced.push(`ForceUsbDrives -> ${globalSettings.usbSandbox} (declared only)`);
+  }
+  if (globalSettings.disableForcedPrograms) {
+    notEnforced.push('ForcePaused (ForceProcess/ForceFolder/ForceChildren are declared only)');
+  }
+}
+
 export function planIsolation(input: IsolationPlanInput): IsolationPlan {
   const { options, capabilities } = input;
   const backend = selectBackend(capabilities);
@@ -493,6 +525,7 @@ export function planIsolation(input: IsolationPlanInput): IsolationPlan {
     }
     describeRuleGaps(options.rules, new Set(), notEnforced);
     describeDeclaredOnly(options, notEnforced);
+    describeGlobalGaps(input.globalSettings, notEnforced);
     return {
       bin: input.bin,
       args: input.args,
@@ -528,6 +561,7 @@ export function planIsolation(input: IsolationPlanInput): IsolationPlan {
     }
     describeRuleGaps(options.rules, enforcedClosed, notEnforced);
     describeDeclaredOnly(options, notEnforced);
+    describeGlobalGaps(input.globalSettings, notEnforced);
     return {
       bin: MACOS_SANDBOX_EXEC,
       args: ['-p', profile, input.bin, ...input.args],
@@ -553,6 +587,7 @@ export function planIsolation(input: IsolationPlanInput): IsolationPlan {
     }
     describeRuleGaps(options.rules, enforcedClosed, notEnforced);
     describeDeclaredOnly(options, notEnforced);
+    describeGlobalGaps(input.globalSettings, notEnforced);
     return {
       bin: 'bwrap',
       args: buildBwrapArgs({
@@ -575,6 +610,7 @@ export function planIsolation(input: IsolationPlanInput): IsolationPlan {
   notEnforced.push('box rules and network rules (not written to the driver configuration)');
   describeRuleGaps(options.rules, new Set(), notEnforced);
   describeDeclaredOnly(options, notEnforced);
+  describeGlobalGaps(input.globalSettings, notEnforced);
   return {
     bin: SBIE_START_EXE,
     args: [`/box:${input.boxName}`, input.bin, ...input.args],

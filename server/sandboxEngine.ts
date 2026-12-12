@@ -1137,6 +1137,17 @@ export class SandboxEngine {
   }
 
   public applyIniContent(rawIni: string): { boxesUpdated: number; iniContent: string } {
+    // "EditAdminOnly=y" is the lock on the raw configuration: the console's
+    // own .ini editor is the surface a person edits it through, so with the
+    // lock on that surface cannot write. Reading the file is still allowed,
+    // and so is the app's own structured settings - they are the admin's path.
+    if (this.state.globalSettings.editAdminOnly) {
+      throw new Error('EditAdminOnly=y: the configuration is locked and cannot be edited here.');
+    }
+    return this.applyIni(rawIni);
+  }
+
+  private applyIni(rawIni: string): { boxesUpdated: number; iniContent: string } {
     const sections = new Map<string, string[]>();
     let currentSection = '';
 
@@ -1410,7 +1421,7 @@ export class SandboxEngine {
 
   public reloadIniFromDisk(): { boxesUpdated: number; iniContent: string } {
     const raw = this.getIniContent();
-    return this.applyIniContent(raw);
+    return this.applyIni(raw);
   }
 
   public getDiagnosticBundle(runtimeMode: 'web' | 'electron' = 'web'): DiagnosticBundle {
@@ -2570,6 +2581,7 @@ export class SandboxEngine {
       boxRoot,
       sandboxHome,
       options: box.options,
+      globalSettings: this.state.globalSettings,
       bin: baseBin,
       args,
       capabilities: this.capabilities,
