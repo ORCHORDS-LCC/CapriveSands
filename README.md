@@ -25,13 +25,16 @@
 
 ## Cross-Platform Isolation Architecture
 
-| Platform | Isolation Backend Detection | Launcher Export |
+| Platform | Isolation backend used for child processes | Launcher Export |
 | --- | --- | --- |
-| **Linux** | `bubblewrap` (`bwrap`) / Linux user & mount namespaces (`unshare`) + confined sandbox root | `.desktop` |
-| **macOS** | Seatbelt (`sandbox-exec`) + confined sandbox root | `.command` |
-| **Windows** | Sandboxie-Plus `SbieDrv.sys` / `Start.exe` detection + confined sandbox root | `.bat` |
+| **Linux** | `bubblewrap` (`bwrap`): read-only root, box root bound read-write, `--unshare-net` when `AllowNetworkAccess=n`, `--tmpfs` over `ClosedFilePath` directories | `RunIn_<Box>.sh` |
+| **macOS** | Seatbelt (`/usr/bin/sandbox-exec`) with a generated profile: writes confined to the box root, `deny network*` when `AllowNetworkAccess=n`, `deny file-read* file-write*` for `ClosedFilePath` rules, per-port `network-outbound` blocks | `RunIn_<Box>.command` |
+| **Windows** | Sandboxie-Plus `Start.exe /box:<Box>` when installed | `RunIn_<Box>.bat` |
+| **No backend** | Isolated directory + stripped environment + executable allowlist only | plain launcher |
 
-> **Note:** On hosts without native kernel sandboxing enabled in the web preview environment, child processes still run strictly via `spawn(..., { shell: false })` inside confined sandbox directories with a stripped zero-secret environment and an explicit runtime executable allowlist.
+> **Note:** Boxes with `NoSecurityIsolation=y` (the `App Compartment` preset) deliberately run without a kernel sandbox. On hosts without a kernel backend, child processes run strictly via `spawn(..., { shell: false })` inside confined sandbox directories with a stripped zero-secret environment and an explicit runtime executable allowlist. Every process record reports the backend that was actually used (`isolationBackend`) together with the directives that were enforced and those that could not be (`isolationEnforced` / `isolationNotEnforced`); the UI and the diagnostic bundle must not imply enforcement that did not happen.
+
+Every launch is planned in `server/isolation.ts`. Directives a backend cannot enforce (for example Windows-only rule kinds, program-scoped rule qualifiers, `DropAdminRights`, `UsePrivacyMode`, `ForceProcess`) are reported as not enforced instead of being silently ignored.
 
 ---
 
@@ -56,6 +59,12 @@ npm run dev
 
 Open `http://127.0.0.1:3000`.
 
+The API can launch processes and read box files, so it binds to `127.0.0.1` and rejects
+requests whose `Host`/`Origin` is not a loopback name or an IP literal (DNS rebinding).
+Set `HOST=0.0.0.0` only when you intentionally want network access: a non-loopback bind
+opts out of that guard, and `ALLOWED_HOSTS=app.example.com,other.example` restricts an
+exposed server to specific names.
+
 ### Run Electron Desktop App
 
 ```bash
@@ -76,6 +85,9 @@ CapriveSands uses [`electron-builder`](./electron-builder.json) to package cross
 ```bash
 # Type-check & lint
 npm run lint
+
+# Backend regression tests
+npm test
 
 # Build frontend bundle
 npm run build
@@ -99,12 +111,16 @@ npm run electron:dist
 │   └── sands-icon.svg       # Monochrome CapriveSands emblem
 ├── server/
 │   ├── sandboxEngine.ts     # Sandbox lifecycle, INI sync, processes, snapshots & telemetry
+│   ├── isolation.ts         # Kernel-backed launch planning (Seatbelt / bubblewrap / Start.exe)
+│   ├── validation.ts        # Runtime validation for box options and persisted state
 │   └── types.ts             # Shared backend domain contracts
 ├── src/
 │   ├── components/          # MenuBar, ActionToolbar, SandboxTreeTable, BottomDock, Modals
 │   ├── api.ts               # Typed REST client
 │   ├── App.tsx              # Main console state & layout orchestration
 │   └── types.ts             # Frontend TypeScript interfaces
+├── tests/
+│   └── backend/             # node:test regression suite (HTTP surface, engine, isolation)
 ├── docs/
 │   └── ARCHITECTURE.md      # Technical architecture & diagnostic bundle schema
 ├── server.ts                # Express API server + Vite/static entry point

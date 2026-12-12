@@ -3,6 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  buildLauncherScript,
+  detectIsolationCapabilities,
+  planIsolation,
+  selectBackend,
+  BACKEND_LABELS,
+} from './isolation.ts';
+import { coerceBoxOptions, validateBoxOptionsPatch } from './validation.ts';
 import type {
   ApiLogEntry,
   BoxOptions,
@@ -43,6 +51,8 @@ interface PersistedState {
 interface LiveProcessRecord {
   meta: SandboxProcess;
   child: ChildProcess | null;
+  /** True once the child has actually exited; `child.killed` only means a signal was sent. */
+  exited: boolean;
 }
 
 const DATA_ROOT = path.resolve(process.cwd(), '.sandboxman');
@@ -69,6 +79,76 @@ const ALLOWED_EXECUTABLES = new Set([
   'sh',
 ]);
 
+const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  theme: 'dark',
+  viewMode: 'advanced',
+  alertProcessStart: true,
+  blockUnboxedChildren: false,
+  enableTraceLogging: true,
+  traceBufferLimit: 500,
+  defaultRecoveryFolder: RECOVERED_DIR,
+  hotkeyTerminateAll: 'Ctrl+Shift+X',
+  minimizeToTray: true,
+  confirmTerminateAll: false,
+  explorerContextMenu: true,
+  editAdminOnly: false,
+  forceMarkOfTheWeb: false,
+  markOfTheWebBox: 'DefaultBox',
+  forceUsbDrives: false,
+  usbSandbox: 'DefaultBox',
+  disableForcedPrograms: false,
+  hideMessages: [],
+  compatibilityTemplates: ['browser-isolation'],
+};
+
+const GLOBAL_BOOLEAN_KEYS = [
+  'alertProcessStart',
+  'blockUnboxedChildren',
+  'enableTraceLogging',
+  'minimizeToTray',
+  'confirmTerminateAll',
+  'explorerContextMenu',
+  'editAdminOnly',
+  'forceMarkOfTheWeb',
+  'forceUsbDrives',
+  'disableForcedPrograms',
+] as const;
+
+const GLOBAL_STRING_KEYS = [
+  'defaultRecoveryFolder',
+  'hotkeyTerminateAll',
+  'markOfTheWebBox',
+  'usbSandbox',
+] as const;
+
+const isIniSafeString = (value: unknown): value is string =>
+  typeof value === 'string' && !/[\r\n\0]/.test(value);
+
+/** Keep only known, well-typed global settings; anything else falls back to the default. */
+function coerceGlobalSettings(raw: unknown): Partial<GlobalSettings> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of GLOBAL_BOOLEAN_KEYS) {
+    if (typeof src[key] === 'boolean') out[key] = src[key];
+  }
+  if (src.theme === 'dark' || src.theme === 'light') out.theme = src.theme;
+  if (src.viewMode === 'advanced' || src.viewMode === 'simple') out.viewMode = src.viewMode;
+  if (typeof src.traceBufferLimit === 'number' && Number.isFinite(src.traceBufferLimit)) {
+    out.traceBufferLimit = Math.max(50, Math.min(5000, Math.round(src.traceBufferLimit)));
+  }
+  for (const key of GLOBAL_STRING_KEYS) {
+    if (isIniSafeString(src[key])) out[key] = src[key];
+  }
+  if (Array.isArray(src.hideMessages)) {
+    out.hideMessages = src.hideMessages.filter(isIniSafeString).slice(0, 256);
+  }
+  if (Array.isArray(src.compatibilityTemplates)) {
+    out.compatibilityTemplates = src.compatibilityTemplates.filter(isIniSafeString).slice(0, 64);
+  }
+  return out as Partial<GlobalSettings>;
+}
+
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 }
@@ -87,6 +167,96 @@ function assertConfinedPath(baseDir: string, relativePath: string): string {
     throw new Error('Path traversal outside sandbox boundary denied.');
   }
   return resolved;
+}
+
+/**
+ * Lexical containment is not enough: a sandboxed process can plant a symbolic link
+ * inside its box that points at a host file, and every later `fs.statSync` /
+ * `readFileSync` / `copyFileSync` would follow it out of the box (CWE-59). This
+ * resolves the path with the kernel's view of links (`realpathSync.native`, which
+ * matches `readlink -f`; the JavaScript implementation normalises `..` lexically
+ * and can hide an escape) and re-checks containment.
+ */
+function assertConfinedRealPath(baseDir: string, relativePath: string): string {
+  const lexical = assertConfinedPath(baseDir, relativePath);
+  let real: string;
+  try {
+    real = fs.realpathSync.native(lexical);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new Error('File not found in sandbox.');
+    }
+    throw err;
+  }
+  const realBase = fs.realpathSync.native(baseDir);
+  if (real !== realBase && !real.startsWith(realBase + path.sep)) {
+    throw new Error('Symbolic link resolves outside the sandbox boundary; access denied.');
+  }
+  return real;
+}
+
+function lstatOrNull(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Crash-safe whole-file replacement: write a uniquely named temp file in the same
+ * directory, flush it, then rename it over the target. A plain `writeFileSync`
+ * truncates first, so a crash mid-write leaves an unparseable state file that the
+ * next start would silently replace with seed data.
+ */
+function writeFileAtomic(target: string, content: string): void {
+  const dir = path.dirname(target);
+  const tempPath = path.join(
+    dir,
+    `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tempPath, 'wx');
+    fs.writeFileSync(fd, content, 'utf-8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tempPath, target);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function removeStaleTempFiles(dir: string): void {
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.startsWith('.') && entry.endsWith('.tmp')) {
+      try {
+        fs.rmSync(path.join(dir, entry), { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function tokenizeCommand(input: string): string[] {
@@ -136,7 +306,7 @@ function tokenizeCommand(input: string): string[] {
   return tokens;
 }
 
-function buildPresetOptions(preset: BoxPreset, group: string): BoxOptions {
+export function buildPresetOptions(preset: BoxPreset, group: string): BoxOptions {
   const baseRules: IsolationRule[] = [
     {
       id: makeId('rule'),
@@ -471,15 +641,6 @@ function matchProgramPattern(imageName: string, pattern: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(target);
 }
 
-function commandExists(bin: string): boolean {
-  try {
-    execFileSync('which', [bin], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function getDirStats(dirPath: string): { fileCount: number; totalBytes: number } {
   let fileCount = 0;
   let totalBytes = 0;
@@ -491,10 +652,15 @@ function getDirStats(dirPath: string): { fileCount: number; totalBytes: number }
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (entry.isFile()) {
-        fileCount += 1;
-        totalBytes += fs.statSync(full).size;
+        continue;
       }
+      // `lstat` so symbolic links (including broken ones planted by a sandboxed
+      // process) are counted as nothing instead of throwing and breaking listings.
+      if (!entry.isFile()) continue;
+      const stat = lstatOrNull(full);
+      if (!stat) continue;
+      fileCount += 1;
+      totalBytes += stat.size;
     }
   };
 
@@ -521,48 +687,42 @@ export class SandboxEngine {
   private liveProcesses = new Map<number, LiveProcessRecord>();
   private initializedBoxes = new Set<string>();
   private capabilities: HostPlatformInfo['isolationCapabilities'];
+  private lastMetricsAt = 0;
+  private dirStatsCache = new Map<string, { at: number; stats: { fileCount: number; totalBytes: number } }>();
+  private fileListCache = new Map<string, { at: number; files: SandboxFileEntry[] }>();
+  private stateRecoveryNotice: string | null = null;
 
   constructor() {
-    this.capabilities = this.detectCapabilities();
+    this.capabilities = detectIsolationCapabilities();
     fs.mkdirSync(DATA_ROOT, { recursive: true });
     fs.mkdirSync(BOXES_DIR, { recursive: true });
     fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
     fs.mkdirSync(RECOVERED_DIR, { recursive: true });
+    removeStaleTempFiles(DATA_ROOT);
 
     this.state = this.loadOrSeedState();
     for (const box of this.state.boxes) {
       this.ensureBoxSkeleton(box.name);
     }
     this.syncIniToDisk();
+    if (this.stateRecoveryNotice) {
+      this.appendSbieMessage('SBIE1409', 'error', 'System', this.stateRecoveryNotice);
+      this.stateRecoveryNotice = null;
+    }
   }
 
-  private detectCapabilities(): HostPlatformInfo['isolationCapabilities'] {
-    const platform = process.platform;
-    const linuxUnshare = platform === 'linux' && commandExists('unshare');
-    const linuxBubblewrap = platform === 'linux' && commandExists('bwrap');
-    const macosSandboxExec = platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
-    const windowsSbieDriver =
-      platform === 'win32' &&
-      fs.existsSync('C:\\Program Files\\Sandboxie-Plus\\Start.exe');
+  private invalidateCaches(): void {
+    this.dirStatsCache.clear();
+    this.fileListCache.clear();
+  }
 
-    let activeEngine = 'Isolated Directory & Env Containment';
-    if (windowsSbieDriver) {
-      activeEngine = 'Sandboxie-Plus Kernel Driver (SbieDrv.sys)';
-    } else if (linuxBubblewrap) {
-      activeEngine = 'Linux Namespace Isolation (bubblewrap)';
-    } else if (linuxUnshare) {
-      activeEngine = 'Linux User/Mount Isolation (unshare + sandbox root)';
-    } else if (macosSandboxExec) {
-      activeEngine = 'macOS Seatbelt Profile (sandbox-exec)';
-    }
-
-    return {
-      linuxUnshare,
-      linuxBubblewrap,
-      macosSandboxExec,
-      windowsSbieDriver,
-      activeEngine,
-    };
+  private getCachedDirStats(dirPath: string): { fileCount: number; totalBytes: number } {
+    const now = Date.now();
+    const cached = this.dirStatsCache.get(dirPath);
+    if (cached && now - cached.at < 500) return cached.stats;
+    const stats = getDirStats(dirPath);
+    this.dirStatsCache.set(dirPath, { at: now, stats });
+    return stats;
   }
 
   private ensureBoxSkeleton(boxName: string) {
@@ -616,87 +776,17 @@ export class SandboxEngine {
     }
   }
 
-  private migrateBoxOptions(raw: Partial<BoxOptions>, preset: BoxPreset, group: string): BoxOptions {
+  private migrateBoxOptions(raw: unknown, preset: BoxPreset, group: string): BoxOptions {
     const defaults = buildPresetOptions(preset, group);
-    const migratedBorder =
-      raw.borderColor === '#F59E0B' || raw.borderColor === '#D97706'
-        ? defaults.borderColor
-        : raw.borderColor ?? defaults.borderColor;
-    return {
-      ...defaults,
-      ...raw,
-      borderColor: migratedBorder,
-      recoveryFolders: Array.isArray(raw.recoveryFolders) ? raw.recoveryFolders : defaults.recoveryFolders,
-      forcedPrograms: Array.isArray(raw.forcedPrograms) ? raw.forcedPrograms : defaults.forcedPrograms,
-      forcedFolders: Array.isArray(raw.forcedFolders) ? raw.forcedFolders : defaults.forcedFolders,
-      forceChildren: Array.isArray(raw.forceChildren) ? raw.forceChildren : defaults.forceChildren,
-      lingerPrograms: Array.isArray(raw.lingerPrograms) ? raw.lingerPrograms : defaults.lingerPrograms,
-      leaderPrograms: Array.isArray(raw.leaderPrograms) ? raw.leaderPrograms : defaults.leaderPrograms,
-      startRunMode:
-        raw.startRunMode === 'allow-only' || raw.startRunMode === 'block-listed'
-          ? raw.startRunMode
-          : defaults.startRunMode,
-      allowedPrograms: Array.isArray(raw.allowedPrograms) ? raw.allowedPrograms : defaults.allowedPrograms,
-      blockedPrograms: Array.isArray(raw.blockedPrograms) ? raw.blockedPrograms : defaults.blockedPrograms,
-      notifyStartRunDenied:
-        typeof raw.notifyStartRunDenied === 'boolean'
-          ? raw.notifyStartRunDenied
-          : defaults.notifyStartRunDenied,
-      processLimit:
-        typeof raw.processLimit === 'number' && Number.isFinite(raw.processLimit)
-          ? Math.max(0, Math.round(raw.processLimit))
-          : defaults.processLimit,
-      autoExecCommands: Array.isArray(raw.autoExecCommands)
-        ? raw.autoExecCommands
-        : defaults.autoExecCommands,
-      onBoxTerminateCommands: Array.isArray(raw.onBoxTerminateCommands)
-        ? raw.onBoxTerminateCommands
-        : defaults.onBoxTerminateCommands,
-      onBoxDeleteCommands: Array.isArray(raw.onBoxDeleteCommands)
-        ? raw.onBoxDeleteCommands
-        : defaults.onBoxDeleteCommands,
-      hideMessages: Array.isArray(raw.hideMessages) ? raw.hideMessages : defaults.hideMessages,
-      excludeFromTerminateAll:
-        typeof raw.excludeFromTerminateAll === 'boolean'
-          ? raw.excludeFromTerminateAll
-          : defaults.excludeFromTerminateAll,
-      noSecurityIsolation:
-        typeof raw.noSecurityIsolation === 'boolean'
-          ? raw.noSecurityIsolation
-          : defaults.noSecurityIsolation,
-      usePrivacyMode:
-        typeof raw.usePrivacyMode === 'boolean'
-          ? raw.usePrivacyMode
-          : defaults.usePrivacyMode,
-      separateUserFolders:
-        typeof raw.separateUserFolders === 'boolean'
-          ? raw.separateUserFolders
-          : defaults.separateUserFolders,
-      allowRawDiskRead:
-        typeof raw.allowRawDiskRead === 'boolean'
-          ? raw.allowRawDiskRead
-          : defaults.allowRawDiskRead,
-      closePrintSpooler:
-        typeof raw.closePrintSpooler === 'boolean'
-          ? raw.closePrintSpooler
-          : defaults.closePrintSpooler,
-      copyLimitSilent:
-        typeof raw.copyLimitSilent === 'boolean'
-          ? raw.copyLimitSilent
-          : defaults.copyLimitSilent,
-      promptForFileMigration:
-        typeof raw.promptForFileMigration === 'boolean'
-          ? raw.promptForFileMigration
-          : defaults.promptForFileMigration,
-      disableForceRules:
-        typeof raw.disableForceRules === 'boolean'
-          ? raw.disableForceRules
-          : defaults.disableForceRules,
-      hidden: typeof raw.hidden === 'boolean' ? raw.hidden : defaults.hidden,
-      runCommands: Array.isArray(raw.runCommands) ? raw.runCommands : defaults.runCommands,
-      networkRules: Array.isArray(raw.networkRules) ? raw.networkRules : defaults.networkRules,
-      rules: Array.isArray(raw.rules) ? raw.rules : defaults.rules,
-    };
+    // Repair-mode validation: a hand-edited or partially corrupt state file must
+    // never be able to stop the engine from starting.
+    const options = coerceBoxOptions(raw, defaults);
+    const rawBorder =
+      typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).borderColor : undefined;
+    if (rawBorder === '#F59E0B' || rawBorder === '#D97706') {
+      options.borderColor = defaults.borderColor;
+    }
+    return options;
   }
 
   private loadOrSeedState(): PersistedState {
@@ -721,34 +811,23 @@ export class SandboxEngine {
             recoveryHistory: Array.isArray(parsed.recoveryHistory) ? parsed.recoveryHistory : [],
             apiLogs: Array.isArray(parsed.apiLogs) ? parsed.apiLogs : [],
             globalSettings: {
-              theme: parsed.globalSettings?.theme ?? 'dark',
-              viewMode: parsed.globalSettings?.viewMode ?? 'advanced',
-              alertProcessStart: parsed.globalSettings?.alertProcessStart ?? true,
-              blockUnboxedChildren: parsed.globalSettings?.blockUnboxedChildren ?? false,
-              enableTraceLogging: parsed.globalSettings?.enableTraceLogging ?? true,
-              traceBufferLimit: parsed.globalSettings?.traceBufferLimit ?? 500,
-              defaultRecoveryFolder: parsed.globalSettings?.defaultRecoveryFolder ?? RECOVERED_DIR,
-              hotkeyTerminateAll: parsed.globalSettings?.hotkeyTerminateAll ?? 'Ctrl+Shift+X',
-              minimizeToTray: parsed.globalSettings?.minimizeToTray ?? true,
-              confirmTerminateAll: parsed.globalSettings?.confirmTerminateAll ?? false,
-              explorerContextMenu: parsed.globalSettings?.explorerContextMenu ?? true,
-              editAdminOnly: parsed.globalSettings?.editAdminOnly ?? false,
-              forceMarkOfTheWeb: parsed.globalSettings?.forceMarkOfTheWeb ?? false,
-              markOfTheWebBox: parsed.globalSettings?.markOfTheWebBox ?? 'DefaultBox',
-              forceUsbDrives: parsed.globalSettings?.forceUsbDrives ?? false,
-              usbSandbox: parsed.globalSettings?.usbSandbox ?? 'DefaultBox',
-              disableForcedPrograms: parsed.globalSettings?.disableForcedPrograms ?? false,
-              hideMessages: Array.isArray(parsed.globalSettings?.hideMessages)
-                ? parsed.globalSettings!.hideMessages
-                : [],
-              compatibilityTemplates: Array.isArray(parsed.globalSettings?.compatibilityTemplates)
-                ? parsed.globalSettings!.compatibilityTemplates
-                : ['browser-isolation'],
+              ...DEFAULT_GLOBAL_SETTINGS,
+              ...coerceGlobalSettings(parsed.globalSettings),
             },
           };
         }
       } catch {
-        // Fall through to seed
+        // Fall through to backup + seed
+      }
+      // The file exists but is not a usable state document. Keep the original for
+      // inspection instead of silently overwriting it with factory seed data.
+      const backup = `${STATE_FILE}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      try {
+        fs.renameSync(STATE_FILE, backup);
+        this.stateRecoveryNotice = `State file was unreadable; the original was kept as ${path.basename(backup)} and factory defaults were loaded.`;
+      } catch {
+        this.stateRecoveryNotice =
+          'State file was unreadable and could not be backed up; factory defaults were loaded.';
       }
     }
 
@@ -920,35 +999,15 @@ export class SandboxEngine {
       sbieMessages: initialMessages,
       recoveryHistory: [],
       apiLogs: initialApiLogs,
-      globalSettings: {
-        theme: 'dark',
-        viewMode: 'advanced',
-        alertProcessStart: true,
-        blockUnboxedChildren: false,
-        enableTraceLogging: true,
-        traceBufferLimit: 500,
-        defaultRecoveryFolder: RECOVERED_DIR,
-        hotkeyTerminateAll: 'Ctrl+Shift+X',
-        minimizeToTray: true,
-        confirmTerminateAll: false,
-        explorerContextMenu: true,
-        editAdminOnly: false,
-        forceMarkOfTheWeb: false,
-        markOfTheWebBox: 'DefaultBox',
-        forceUsbDrives: false,
-        usbSandbox: 'DefaultBox',
-        disableForcedPrograms: false,
-        hideMessages: [],
-        compatibilityTemplates: ['browser-isolation'],
-      },
+      globalSettings: { ...DEFAULT_GLOBAL_SETTINGS },
     };
 
-    fs.writeFileSync(STATE_FILE, JSON.stringify(seeded, null, 2), 'utf-8');
+    writeFileAtomic(STATE_FILE, JSON.stringify(seeded, null, 2));
     return seeded;
   }
 
   private saveState() {
-    fs.writeFileSync(STATE_FILE, JSON.stringify(this.state, null, 2), 'utf-8');
+    writeFileAtomic(STATE_FILE, JSON.stringify(this.state, null, 2));
   }
 
   private serializeBoxToIni(box: SandboxConfig): string {
@@ -1054,7 +1113,7 @@ export class SandboxEngine {
     const globalBlock = globalLines.join('\n');
 
     const boxBlocks = this.state.boxes.map((b) => this.serializeBoxToIni(b)).join('\n\n');
-    fs.writeFileSync(INI_FILE, `${globalBlock}\n${boxBlocks}\n`, 'utf-8');
+    writeFileAtomic(INI_FILE, `${globalBlock}\n${boxBlocks}\n`);
   }
 
   public getIniContent(): string {
@@ -1106,6 +1165,9 @@ export class SandboxEngine {
       if (key === 'UsbSandbox' && val) this.state.globalSettings.usbSandbox = val;
       if (key === 'DisableForcedPrograms') this.state.globalSettings.disableForcedPrograms = val === 'y';
       if (key === 'HideMessage' && val) globalHideMessages.push(val);
+      if (key === 'RecoveryFolder' && val && path.isAbsolute(val)) {
+        this.state.globalSettings.defaultRecoveryFolder = val;
+      }
       if (key === 'CompatibilityTemplates') {
         this.state.globalSettings.compatibilityTemplates = val
           .split(',')
@@ -1374,7 +1436,7 @@ export class SandboxEngine {
   public updateGlobalSettings(patch: Partial<GlobalSettings>): GlobalSettings {
     this.state.globalSettings = {
       ...this.state.globalSettings,
-      ...patch,
+      ...coerceGlobalSettings(patch),
     };
     this.saveState();
     this.syncIniToDisk();
@@ -1402,6 +1464,9 @@ export class SandboxEngine {
     const targets = targetBoxId
       ? this.state.boxes.filter((b) => b.id === targetBoxId)
       : this.state.boxes;
+    if (targetBoxId && targets.length === 0) {
+      throw new Error(`Sandbox "${targetBoxId}" not found.`);
+    }
 
     let rulesAdded = 0;
     for (const box of targets) {
@@ -1446,22 +1511,14 @@ export class SandboxEngine {
     assertSafeId(boxId, 'Sandbox ID');
     const box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
-    if (targetOs === 'win32') {
-      return {
-        fileName: `RunIn_${box.name}.bat`,
-        content: `@echo off\r\nREM CapriveSands Shell Integration Launcher for [${box.name}]\r\n"C:\\Program Files\\Sandboxie-Plus\\Start.exe" /box:${box.name} %*\r\n`,
-      };
-    }
-    if (targetOs === 'darwin') {
-      return {
-        fileName: `RunIn_${box.name}.command`,
-        content: `#!/usr/bin/env bash\n# CapriveSands macOS Seatbelt Launcher for [${box.name}]\nBOX_ROOT="${assertConfinedPath(BOXES_DIR, box.name)}"\nHOME="$BOX_ROOT/home" "$@"\n`,
-      };
-    }
-    return {
-      fileName: `caprivesands-${box.name}.desktop`,
-      content: `[Desktop Entry]\nType=Application\nName=Run in ${box.name} (CapriveSands)\nExec=env HOME=${assertConfinedPath(BOXES_DIR, box.name)}/home SANDBOXIE_BOX=${box.name} %u\nTerminal=false\nCategories=Utility;Security;\n`,
-    };
+    const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
+    return buildLauncherScript({
+      boxName: box.name,
+      boxRoot,
+      sandboxHome: path.join(boxRoot, 'home'),
+      options: box.options,
+      targetOs,
+    });
   }
 
   public listBoxes(): Array<
@@ -1475,7 +1532,7 @@ export class SandboxEngine {
     this.refreshProcessMetrics();
     return this.state.boxes.map((box) => {
       const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
-      const { fileCount, totalBytes } = getDirStats(boxRoot);
+      const { fileCount, totalBytes } = this.getCachedDirStats(boxRoot);
       const runningCount = Array.from(this.liveProcesses.values()).filter(
         (p) =>
           p.meta.boxId === box.id &&
@@ -1509,12 +1566,13 @@ export class SandboxEngine {
 
     if (input.copyFromBoxId) {
       const source = this.state.boxes.find((b) => b.id === input.copyFromBoxId);
-      if (source) {
-        options = {
-          ...JSON.parse(JSON.stringify(source.options)) as BoxOptions,
-          group: input.group.trim() || source.options.group,
-        };
+      if (!source) {
+        throw new Error(`Sandbox "${input.copyFromBoxId}" not found.`);
       }
+      options = {
+        ...JSON.parse(JSON.stringify(source.options)) as BoxOptions,
+        group: input.group.trim() || source.options.group,
+      };
     }
 
     const box: SandboxConfig = {
@@ -1606,16 +1664,20 @@ export class SandboxEngine {
     activeEngine: string;
     capabilities: HostPlatformInfo['isolationCapabilities'];
   } {
-    this.capabilities = this.detectCapabilities();
+    this.capabilities = detectIsolationCapabilities();
+    const backend = selectBackend(this.capabilities);
+    const connected = backend !== 'none';
     this.appendSbieMessage(
       'SBIE1406',
-      'info',
+      connected ? 'info' : 'warning',
       'System',
-      `Service SbieSvc re-verified (${this.capabilities.activeEngine}).`
+      connected
+        ? `Isolation backend verified: ${this.capabilities.activeEngine}.`
+        : 'No kernel isolation backend is available on this host; processes run with directory and environment containment only.'
     );
     return {
-      serviceName: 'SbieSvc / CapriveSands Isolation Daemon',
-      connected: true,
+      serviceName: connected ? BACKEND_LABELS[backend] : 'No isolation service available',
+      connected,
       activeEngine: this.capabilities.activeEngine,
       capabilities: this.capabilities,
     };
@@ -1635,6 +1697,34 @@ export class SandboxEngine {
     for (const b of defaultBoxes) {
       this.ensureBoxSkeleton(b.name);
     }
+    // "Reset configuration to factory defaults" has to reset the global section of
+    // Sandboxie.ini too, and must not leave the directories and snapshots of removed
+    // boxes behind where a later box with the same name would inherit them.
+    this.state.globalSettings = { ...DEFAULT_GLOBAL_SETTINGS };
+    const keep = new Set(defaultBoxes.map((b) => b.name));
+    this.state.snapshots = this.state.snapshots.filter((s) => keep.has(s.boxId));
+    for (const [dir, label] of [
+      [BOXES_DIR, 'box'],
+      [SNAPSHOTS_DIR, 'snapshot'],
+    ] as const) {
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || keep.has(entry.name)) continue;
+        fs.rmSync(path.join(dir, entry.name), { recursive: true, force: true });
+        this.appendSbieMessage(
+          'SBIE1408',
+          'info',
+          'System',
+          `Removed orphaned ${label} directory "${entry.name}" during configuration reset.`
+        );
+      }
+    }
+    this.invalidateCaches();
     this.appendSbieMessage('SBIE1408', 'info', 'System', 'Reset Sandboxie.ini configuration to factory defaults.');
     this.saveState();
     this.syncIniToDisk();
@@ -1657,9 +1747,14 @@ export class SandboxEngine {
     const box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
 
+    // Strict validation: an unchecked merge used to let wrong-typed values into
+    // engine state and Sandboxie.ini, which could corrupt the INI or stop the
+    // engine from starting on the next launch.
+    const sanitized = validateBoxOptionsPatch(patch);
+
     box.options = {
       ...box.options,
-      ...patch,
+      ...sanitized,
     };
     box.updatedAt = new Date().toISOString();
     this.saveState();
@@ -1763,6 +1858,7 @@ export class SandboxEngine {
     if (fs.existsSync(snapRoot)) {
       fs.rmSync(snapRoot, { recursive: true, force: true });
     }
+    this.invalidateCaches();
   }
 
   public emptyBox(boxId: string): void {
@@ -1781,6 +1877,7 @@ export class SandboxEngine {
       fs.rmSync(boxRoot, { recursive: true, force: true });
     }
     this.ensureBoxSkeleton(box.name);
+    this.invalidateCaches();
 
     this.appendTrace({
       boxId: box.id,
@@ -1802,31 +1899,44 @@ export class SandboxEngine {
     const box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
     const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
-    const entries = this.collectFilesForBox(box);
+    // Exports must never be served from the short-lived listing cache.
+    const entries = this.collectFilesForBox(box, true);
     const files: ExportedBoxBundle['files'] = [];
     let accumulated = 0;
+    let skippedFiles = 0;
 
     for (const entry of entries) {
       if (entry.sizeBytes > 262144 || accumulated + entry.sizeBytes > 1048576) {
+        skippedFiles += 1;
         continue;
       }
-      const target = assertConfinedPath(boxRoot, entry.relativePath);
-      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
-        const buf = fs.readFileSync(target);
-        files.push({
-          relativePath: entry.relativePath,
-          contentBase64: buf.toString('base64'),
-          sizeBytes: buf.byteLength,
-        });
-        accumulated += buf.byteLength;
+      let target: string;
+      try {
+        target = assertConfinedRealPath(boxRoot, entry.relativePath);
+      } catch {
+        // A link that resolves outside the box is never exported.
+        skippedFiles += 1;
+        continue;
       }
+      const stat = lstatOrNull(target);
+      if (!stat || !stat.isFile()) {
+        skippedFiles += 1;
+        continue;
+      }
+      const buf = fs.readFileSync(target);
+      files.push({
+        relativePath: entry.relativePath,
+        contentBase64: buf.toString('base64'),
+        sizeBytes: buf.byteLength,
+      });
+      accumulated += buf.byteLength;
     }
 
     this.appendSbieMessage(
       'SBIE1416',
-      'info',
+      skippedFiles > 0 ? 'warning' : 'info',
       box.name,
-      `Exported box bundle for [${box.name}] (${files.length} file(s)).`
+      `Exported box bundle for [${box.name}] (${files.length} file(s), ${skippedFiles} skipped by size or link policy).`
     );
 
     return {
@@ -1835,6 +1945,7 @@ export class SandboxEngine {
       boxName: box.name,
       options: JSON.parse(JSON.stringify(box.options)) as BoxOptions,
       files,
+      skippedFiles,
     };
   }
 
@@ -1883,6 +1994,7 @@ export class SandboxEngine {
     }
 
     this.state.boxes.push(box);
+    this.invalidateCaches();
     this.appendSbieMessage(
       'SBIE1417',
       'info',
@@ -1925,8 +2037,10 @@ export class SandboxEngine {
     return all.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
   }
 
-  private collectFilesForBox(box: SandboxConfig): SandboxFileEntry[] {
+  private collectFilesForBox(box: SandboxConfig, forceRefresh = false): SandboxFileEntry[] {
     const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
+    const cached = this.fileListCache.get(box.id);
+    if (!forceRefresh && cached && Date.now() - cached.at < 500) return cached.files;
     const results: SandboxFileEntry[] = [];
 
     const walk = (dir: string) => {
@@ -1936,31 +2050,38 @@ export class SandboxEngine {
         const full = path.join(dir, entry.name);
         const rel = path.relative(boxRoot, full).replace(/\\/g, '/');
         if (rel === 'reg/RegHive.ini') continue;
-        const stat = fs.statSync(full);
         if (entry.isDirectory()) {
           walk(full);
-        } else {
-          const isUserArea =
-            rel.includes('/Downloads/') ||
-            rel.includes('/Documents/') ||
-            rel.includes('/Desktop/') ||
-            rel.startsWith('home/');
-          results.push({
-            boxId: box.id,
-            boxName: box.name,
-            relativePath: rel,
-            name: entry.name,
-            sizeBytes: stat.size,
-            modifiedAt: stat.mtime.toISOString(),
-            isDirectory: false,
-            recoveryEligible: isUserArea,
-          });
+          continue;
         }
+        // Only regular files are listable: symbolic links (which may point outside
+        // the box) and FIFOs/sockets are skipped, and `lstat` keeps a broken link
+        // from throwing and breaking the whole listing.
+        if (!entry.isFile()) continue;
+        const stat = lstatOrNull(full);
+        if (!stat) continue;
+        const isUserArea =
+          rel.includes('/Downloads/') ||
+          rel.includes('/Documents/') ||
+          rel.includes('/Desktop/') ||
+          rel.startsWith('home/');
+        results.push({
+          boxId: box.id,
+          boxName: box.name,
+          relativePath: rel,
+          name: entry.name,
+          sizeBytes: stat.size,
+          modifiedAt: stat.mtime.toISOString(),
+          isDirectory: false,
+          recoveryEligible: isUserArea,
+        });
       }
     };
 
     walk(boxRoot);
-    return results.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+    const sorted = results.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+    this.fileListCache.set(box.id, { at: Date.now(), files: sorted });
+    return sorted;
   }
 
   public readBoxFile(boxId: string, relativePath: string): { absolutePath: string; preview: string } {
@@ -1968,14 +2089,26 @@ export class SandboxEngine {
     const box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
     const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
-    const target = assertConfinedPath(boxRoot, relativePath);
-    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    const target = assertConfinedRealPath(boxRoot, relativePath);
+    const stat = fs.statSync(target);
+    if (stat.isDirectory()) {
       throw new Error('File not found in sandbox.');
     }
+    // Only regular files: reading a FIFO would block the whole server process.
+    if (!stat.isFile()) {
+      throw new Error('Only regular files can be previewed.');
+    }
 
-    const buf = fs.readFileSync(target);
-    const slice = buf.subarray(0, 8192);
-    return { absolutePath: target, preview: slice.toString('utf-8') };
+    // Read at most the preview window instead of loading the entire file.
+    const previewBytes = 8192;
+    const fd = fs.openSync(target, 'r');
+    try {
+      const buffer = Buffer.alloc(Math.min(previewBytes, stat.size));
+      const bytesRead = buffer.length > 0 ? fs.readSync(fd, buffer, 0, buffer.length, 0) : 0;
+      return { absolutePath: target, preview: buffer.subarray(0, bytesRead).toString('utf-8') };
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   public recoverFile(boxId: string, relativePath: string, deleteOriginal: boolean): { recoveredTo: string } {
@@ -1983,20 +2116,29 @@ export class SandboxEngine {
     const box = this.state.boxes.find((b) => b.id === boxId);
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
     const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
-    const src = assertConfinedPath(boxRoot, relativePath);
-    if (!fs.existsSync(src) || fs.statSync(src).isDirectory()) {
+    const src = assertConfinedRealPath(boxRoot, relativePath);
+    const srcStat = fs.statSync(src);
+    if (srcStat.isDirectory() || !srcStat.isFile()) {
       throw new Error('Invalid or missing sandbox file.');
     }
 
-    const sizeBytes = fs.statSync(src).size;
+    const sizeBytes = srcStat.size;
     const baseName = path.basename(src);
-    const destDir = assertConfinedPath(RECOVERED_DIR, box.name);
+    const configuredRoot = this.state.globalSettings.defaultRecoveryFolder;
+    const recoveryRoot =
+      typeof configuredRoot === 'string' && path.isAbsolute(configuredRoot)
+        ? configuredRoot
+        : RECOVERED_DIR;
+    const destDir = path.join(recoveryRoot, box.name);
     fs.mkdirSync(destDir, { recursive: true });
-    let dest = assertConfinedPath(destDir, baseName);
-    if (fs.existsSync(dest)) {
+    let dest = path.join(destDir, baseName);
+    // `lstat` rather than `existsSync`: a dangling symbolic link at the destination
+    // would otherwise be followed and the recovered bytes written outside the
+    // recovery folder.
+    if (lstatOrNull(dest)) {
       const ext = path.extname(baseName);
       const stem = path.basename(baseName, ext);
-      dest = assertConfinedPath(destDir, `${stem}_${Date.now()}${ext}`);
+      dest = path.join(destDir, `${stem}_${Date.now()}${ext}`);
     }
 
     if (deleteOriginal) {
@@ -2004,6 +2146,7 @@ export class SandboxEngine {
     } else {
       fs.copyFileSync(src, dest);
     }
+    this.invalidateCaches();
 
     const rec: RecoveryRecord = {
       id: makeId('rec'),
@@ -2049,10 +2192,12 @@ export class SandboxEngine {
     if (!box) throw new Error(`Sandbox "${boxId}" not found.`);
     const boxRoot = assertConfinedPath(BOXES_DIR, box.name);
     const target = assertConfinedPath(boxRoot, relativePath);
-    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    const stat = lstatOrNull(target);
+    if (!stat || !stat.isFile()) {
       throw new Error('Invalid or missing sandbox file.');
     }
     fs.rmSync(target, { force: true });
+    this.invalidateCaches();
   }
 
   public listSnapshots(boxId: string): SnapshotInfo[] {
@@ -2133,6 +2278,7 @@ export class SandboxEngine {
 
     fs.rmSync(boxRoot, { recursive: true, force: true });
     copyDirRecursive(snapDir, boxRoot);
+    this.invalidateCaches();
 
     for (const s of this.state.snapshots) {
       if (s.boxId === boxId) s.isActive = s.id === snapshotId;
@@ -2174,7 +2320,8 @@ export class SandboxEngine {
     boxId: string,
     commandInput: string,
     explicitArgs: string[] = [],
-    skipAutoExec = false
+    skipAutoExec = false,
+    onExit?: (meta: SandboxProcess) => void
   ): SandboxProcess {
     assertSafeId(boxId, 'Sandbox ID');
     const box = this.state.boxes.find((b) => b.id === boxId);
@@ -2382,8 +2529,17 @@ export class SandboxEngine {
     }
 
     const fullCommand = args.length > 0 ? `${baseBin} ${args.join(' ')}` : baseBin;
+    const plan = planIsolation({
+      boxName: box.name,
+      boxRoot,
+      sandboxHome,
+      options: box.options,
+      bin: baseBin,
+      args,
+      capabilities: this.capabilities,
+    });
     // Strict shell: false prevents shell command injection
-    const child = spawn(baseBin, args, {
+    const child = spawn(plan.bin, plan.args, {
       cwd: sandboxHome,
       env: isolatedEnv,
       shell: false,
@@ -2402,12 +2558,24 @@ export class SandboxEngine {
       startedAt: new Date().toISOString(),
       cpuPercent: 0,
       memoryKb: 0,
-      isolationBackend: this.capabilities.activeEngine,
+      isolationBackend: plan.backendLabel,
+      isolationEnforced: plan.enforced,
+      isolationNotEnforced: plan.notEnforced,
       outputTail: [],
     };
 
-    const record: LiveProcessRecord = { meta, child };
+    const record: LiveProcessRecord = { meta, child, exited: false };
     this.liveProcesses.set(pid, record);
+
+    // "Alert Process Start" used to be a stored switch with no effect.
+    if (this.state.globalSettings.alertProcessStart) {
+      this.appendSbieMessage(
+        'SBIE1300',
+        'info',
+        box.name,
+        `Program [${baseBin}] started in [${box.name}] (PID ${pid}).`
+      );
+    }
 
     const forcePaused =
       this.state.globalSettings.disableForcedPrograms || box.options.disableForceRules;
@@ -2480,6 +2648,9 @@ export class SandboxEngine {
       meta.exitCode = code;
       meta.cpuPercent = 0;
       record.child = null;
+      record.exited = true;
+      // The child may have created or removed files while it ran.
+      this.invalidateCaches();
 
       this.appendTrace({
         boxId: box.id,
@@ -2492,6 +2663,8 @@ export class SandboxEngine {
         target: `Exit code ${code ?? 0}`,
         decision: 'allowed',
       });
+
+      onExit?.(meta);
 
       // Enforce LeaderProcess: if exiting binary is a leader and no other active leader remains, stop remaining processes in box
       const exitedIsLeader = box.options.leaderPrograms.some((pat) =>
@@ -2555,6 +2728,7 @@ export class SandboxEngine {
           const rDir = assertConfinedPath(BOXES_DIR, box.name);
           fs.rmSync(rDir, { recursive: true, force: true });
           this.ensureBoxSkeleton(box.name);
+          this.invalidateCaches();
           this.appendSbieMessage('SBIE1303', 'info', box.name, `Auto-deleted contents of [${box.name}] on exit.`);
         } catch {
           // ignore
@@ -2567,6 +2741,8 @@ export class SandboxEngine {
       meta.exitCode = 1;
       meta.outputTail.push(`[error] ${err.message}`);
       record.child = null;
+      record.exited = true;
+      onExit?.(meta);
     });
 
     return meta;
@@ -2630,56 +2806,93 @@ export class SandboxEngine {
     }
 
     if (probe === 'blocked-ssh') {
-      const proc = this.spawnProcess(boxId, 'node', [
-        '-e',
-        "console.log('Probing host ~/.ssh/id_ed25519 under sandbox policy...');console.log('ClosedFilePath policy enforced: access denied.');",
-      ]);
-      this.appendTrace({
-        boxId: box.id,
-        boxName: box.name,
-        pid: proc.pid,
-        processName: 'node',
-        category: 'file',
-        subsystemCode: 'FD',
-        operation: 'NtOpenFile',
-        target: '~/.ssh/id_ed25519',
-        decision: 'blocked',
-        ruleApplied: 'ClosedFilePath=~/.ssh/*',
+      // The probe really attempts the host read and the recorded verdict comes from
+      // the observed result; the previous version printed a canned "access denied"
+      // line and logged a denial that never happened.
+      const target = path.join(os.homedir(), '.ssh', 'id_ed25519');
+      const script = `const fs=require('fs');const target=${JSON.stringify(target)};console.log('Probing host '+target+' under sandbox policy...');try{const data=fs.readFileSync(target);console.log('RESULT=readable bytes='+data.length);}catch(e){console.log('RESULT=denied code='+(e.code||'UNKNOWN'));}`;
+      const proc = this.spawnProcess(boxId, 'node', ['-e', script], false, (meta) => {
+        const verdict = meta.outputTail.find((line) => line.startsWith('RESULT=')) ?? '';
+        const denied = verdict.startsWith('RESULT=denied');
+        const code = /code=([A-Z_]+)/.exec(verdict)?.[1] ?? 'UNKNOWN';
+        this.appendTrace({
+          boxId: box.id,
+          boxName: box.name,
+          pid: meta.pid,
+          processName: 'node',
+          category: 'file',
+          subsystemCode: 'FD',
+          operation: 'NtOpenFile',
+          target: '~/.ssh/id_ed25519',
+          decision: denied ? 'blocked' : 'allowed',
+          ruleApplied: denied ? `observed denial (${code})` : 'observed read success',
+        });
+        this.appendApiLog({
+          boxId: box.id,
+          boxName: box.name,
+          pid: meta.pid,
+          processName: 'node',
+          apiName: 'NtOpenFile',
+          arguments: 'ObjectName=~/.ssh/id_ed25519',
+          returnStatus: denied
+            ? `STATUS_ACCESS_DENIED (${code})`
+            : `STATUS_SUCCESS (${verdict.replace('RESULT=readable ', '')})`,
+        });
+        this.appendSbieMessage(
+          denied ? 'SBIE2219' : 'SBIE2220',
+          denied ? 'warning' : 'error',
+          box.name,
+          denied
+            ? `Denied read attempt to ~/.ssh/id_ed25519 by PID ${meta.pid} (${code}).`
+            : `Read of ~/.ssh/id_ed25519 by PID ${meta.pid} SUCCEEDED: the box policy does not deny this path on this host.`
+        );
       });
-      this.appendApiLog({
-        boxId: box.id,
-        boxName: box.name,
-        pid: proc.pid,
-        processName: 'node',
-        apiName: 'NtOpenFile',
-        arguments: 'ObjectName=~/.ssh/id_ed25519',
-        returnStatus: 'STATUS_ACCESS_DENIED (0xC0000022)',
-      });
-      this.appendSbieMessage(
-        'SBIE2219',
-        'warning',
-        box.name,
-        `Denied read attempt to ~/.ssh/id_ed25519 by PID ${proc.pid}.`
-      );
       return proc;
     }
 
     if (probe === 'network-check') {
-      const proc = this.spawnProcess(boxId, 'node', [
-        '-e',
-        "console.log(JSON.stringify({box:process.env.SANDBOXIE_BOX,httpProxy:process.env.HTTP_PROXY||null,dropRights:process.env.SANDBOXIE_DROP_RIGHTS},null,2));",
-      ]);
-      this.appendTrace({
-        boxId: box.id,
-        boxName: box.name,
-        pid: proc.pid,
-        processName: 'node',
-        category: 'network',
-        subsystemCode: box.options.allowNetworkAccess ? 'NA' : 'ND',
-        operation: 'ConnectSocket',
-        target: '93.184.216.34:443',
-        decision: box.options.allowNetworkAccess ? 'allowed' : 'blocked',
-        ruleApplied: box.options.allowNetworkAccess ? 'AllowNetworkAccess=y' : 'AllowNetworkAccess=n',
+      const script =
+        "const net=require('net');const s=net.connect({host:'example.com',port:443,timeout:4000});s.on('connect',()=>{console.log('RESULT=connected');s.destroy();});s.on('timeout',()=>{console.log('RESULT=timeout');s.destroy();});s.on('error',(e)=>{console.log('RESULT=failed code='+(e.code||'UNKNOWN'));});";
+      const proc = this.spawnProcess(boxId, 'node', ['-e', script], false, (meta) => {
+        const verdict = meta.outputTail.find((line) => line.startsWith('RESULT=')) ?? '';
+        const connected = verdict.startsWith('RESULT=connected');
+        const policyAllows = box.options.allowNetworkAccess;
+        this.appendTrace({
+          boxId: box.id,
+          boxName: box.name,
+          pid: meta.pid,
+          processName: 'node',
+          category: 'network',
+          subsystemCode: connected ? 'NA' : 'ND',
+          operation: 'ConnectSocket',
+          target: 'example.com:443',
+          decision: connected ? 'allowed' : 'blocked',
+          ruleApplied: `observed ${verdict || 'no result'} (policy AllowNetworkAccess=${policyAllows ? 'y' : 'n'})`,
+        });
+        if (!policyAllows && connected) {
+          this.appendSbieMessage(
+            'SBIE1307',
+            'error',
+            box.name,
+            'Outbound connection SUCCEEDED although AllowNetworkAccess=n: the policy is not enforced on this host.'
+          );
+        } else if (policyAllows && !connected) {
+          this.appendSbieMessage(
+            'SBIE1306',
+            'info',
+            box.name,
+            `Outbound connection did not succeed (${verdict || 'no result'}); the host network or the destination may be unreachable.`
+          );
+        } else {
+          this.appendSbieMessage(
+            'SBIE1307',
+            policyAllows ? 'info' : 'warning',
+            box.name,
+            policyAllows
+              ? 'Outbound connection succeeded with AllowNetworkAccess=y.'
+              : `Outbound connection blocked with AllowNetworkAccess=n (${verdict}).`
+          );
+        }
       });
       return proc;
     }
@@ -2712,6 +2925,11 @@ export class SandboxEngine {
       }
     }
     if (runningPids.length === 0 || process.platform === 'win32') return;
+    // The console polls boxes and processes together, which used to spawn two
+    // blocking `ps` invocations per poll; sample at most once per second.
+    const now = Date.now();
+    if (now - this.lastMetricsAt < 1000) return;
+    this.lastMetricsAt = now;
 
     try {
       const out = execFileSync(
@@ -2748,12 +2966,13 @@ export class SandboxEngine {
   public suspendProcess(pid: number): boolean {
     const rec = this.liveProcesses.get(pid);
     if (!rec || rec.meta.status !== 'running') return false;
-    if (process.platform !== 'win32' && rec.child && !rec.child.killed) {
-      try {
-        rec.child.kill('SIGSTOP');
-      } catch {
-        return false;
-      }
+    // Windows has no SIGSTOP; reporting "suspended" while the process keeps
+    // running would be a lie, so the operation is refused instead.
+    if (process.platform === 'win32' || !rec.child || rec.exited) return false;
+    try {
+      rec.child.kill('SIGSTOP');
+    } catch {
+      return false;
     }
     rec.meta.status = 'suspended';
     rec.meta.cpuPercent = 0;
@@ -2785,12 +3004,11 @@ export class SandboxEngine {
   public resumeProcess(pid: number): boolean {
     const rec = this.liveProcesses.get(pid);
     if (!rec || rec.meta.status !== 'suspended') return false;
-    if (process.platform !== 'win32' && rec.child && !rec.child.killed) {
-      try {
-        rec.child.kill('SIGCONT');
-      } catch {
-        return false;
-      }
+    if (process.platform === 'win32' || !rec.child || rec.exited) return false;
+    try {
+      rec.child.kill('SIGCONT');
+    } catch {
+      return false;
     }
     rec.meta.status = 'running';
 
@@ -2821,7 +3039,7 @@ export class SandboxEngine {
   public terminateProcess(pid: number): boolean {
     const rec = this.liveProcesses.get(pid);
     if (!rec) return false;
-    if (rec.child && !rec.child.killed) {
+    if (rec.child && !rec.exited) {
       if (rec.meta.status === 'suspended' && process.platform !== 'win32') {
         try {
           rec.child.kill('SIGCONT');
@@ -2829,10 +3047,21 @@ export class SandboxEngine {
           // ignore
         }
       }
-      rec.child.kill('SIGTERM');
+      try {
+        rec.child.kill('SIGTERM');
+      } catch {
+        // already gone
+      }
+      // `child.killed` only means a signal was delivered, so it is always true
+      // here; a process that ignores SIGTERM was therefore never force-killed.
+      // Escalate on the real exit state instead.
       setTimeout(() => {
-        if (rec.child && !rec.child.killed) {
-          rec.child.kill('SIGKILL');
+        if (rec.child && !rec.exited) {
+          try {
+            rec.child.kill('SIGKILL');
+          } catch {
+            // already gone
+          }
         }
       }, 600);
     }
@@ -2911,6 +3140,10 @@ export class SandboxEngine {
       timestamp: new Date().toISOString(),
       ...input,
     };
+    // The "Enable Trace Logging" switch used to be stored and shown but never read.
+    if (!this.state.globalSettings.enableTraceLogging) {
+      return ev;
+    }
     this.state.traces.unshift(ev);
     const limit = this.state.globalSettings.traceBufferLimit || 500;
     if (this.state.traces.length > limit) {
@@ -3012,7 +3245,9 @@ export class SandboxEngine {
       this.state.traces = boxId ? this.state.traces.filter((t) => t.boxId !== boxId) : [];
     }
     if (kind === 'messages' || kind === 'all') {
-      this.state.sbieMessages = [];
+      this.state.sbieMessages = boxId
+        ? this.state.sbieMessages.filter((m) => m.boxName !== boxId)
+        : [];
     }
     if (kind === 'api' || kind === 'all') {
       this.state.apiLogs = boxId ? this.state.apiLogs.filter((a) => a.boxId !== boxId) : [];

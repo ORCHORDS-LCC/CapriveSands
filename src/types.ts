@@ -130,6 +130,8 @@ export interface SandboxProcess {
   cpuPercent: number;
   memoryKb: number;
   isolationBackend: string;
+  isolationEnforced?: string[];
+  isolationNotEnforced?: string[];
   outputTail: string[];
 }
 
@@ -265,6 +267,7 @@ export interface ExportedBoxBundle {
     contentBase64: string;
     sizeBytes: number;
   }>;
+  skippedFiles?: number;
 }
 
 export interface DiagnosticBundle {

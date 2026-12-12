@@ -2,6 +2,31 @@
 
 All notable changes to **CapriveSands** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Kernel-backed isolation**: sandboxed processes are now launched through the detected backend (macOS Seatbelt `sandbox-exec`, Linux `bubblewrap`, Windows Sandboxie-Plus `Start.exe`) with writes confined to the box root, network denial for `AllowNetworkAccess=n`, read/write denial for resolvable `ClosedFilePath` rules and per-port `NetworkAccess` Block rules. Launcher scripts use the same confinement.
+- **Enforcement reporting**: every process record carries `isolationBackend`, `isolationEnforced` and `isolationNotEnforced`; `POST /api/system/service` reports `connected: false` when no backend exists.
+- **Backend regression suite** (`npm test`, `tests/backend/`) covering the HTTP surface, engine security, lifecycle and isolation.
+- **Host/Origin guard** in `server.ts` (DNS rebinding) and JSON error responses for unknown API paths and malformed bodies.
+
+### Fixed
+- The SPA fallback route used Express 5 syntax (`/{*splat}`) on Express 4 and never matched, so every deep link returned `404`.
+- The API listened on `0.0.0.0` without authentication; it now binds to `127.0.0.1` unless `HOST` is set.
+- Symbolic links planted inside a box could expose host files through preview, download, recovery and export; these paths now resolve with `realpathSync.native` and re-check containment. Listings use `lstat`, so a broken link no longer breaks box listings, and a FIFO can no longer block the preview endpoint.
+- Unvalidated `PATCH /api/boxes/:id/options` payloads could corrupt engine state and `Sandboxie.ini` (including newline injection and a persisted start-up failure); options are now validated strictly and persisted state is repaired on load.
+- `terminate` never escalated to `SIGKILL` because it tested `child.killed`, which is true as soon as a signal is sent; a process ignoring `SIGTERM` survived.
+- `EnableTraceLogging` was stored and displayed but never read; traces are no longer recorded while it is off.
+- `DELETE /api/logs?kind=messages&boxId=…` cleared every box's messages.
+- Configuration reset left global settings unchanged and orphaned box/snapshot directories on disk.
+- An unreadable `state.json` was silently overwritten with seed data; it is now preserved as `state.json.corrupt-*`. State and INI writes use a temp-file-and-rename replacement.
+- `RecoveryFolder` in `Sandboxie.ini` was written but never parsed, and recovery ignored the configured folder.
+- The `blocked-ssh` and `network-check` probes printed canned results and logged denials that never happened; they now attempt the operation and record the observed outcome.
+- Box listings and process metrics walked every box and spawned two blocking `ps` calls per poll; results are cached briefly and invalidated on every mutation and on process exit.
+- A port already in use left the server promise pending and crashed the process instead of rejecting.
+- `npm install` failed with an `esbuild` peer conflict (Vite 8 requires `^0.27 || ^0.28`, the root pinned `^0.25`), and no lockfile was committed for `npm ci`.
+- Suspend/resume on Windows reported success without suspending the process.
+
 ## [1.0.0] — 2026-12-08
 
 ### Added

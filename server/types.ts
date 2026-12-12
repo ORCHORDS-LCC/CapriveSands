@@ -126,6 +126,10 @@ export interface SandboxProcess {
   cpuPercent: number;
   memoryKb: number;
   isolationBackend: string;
+  /** Directives this launch actually enforces. */
+  isolationEnforced?: string[];
+  /** Directives stored in the box policy but not enforced by this launch. */
+  isolationNotEnforced?: string[];
   outputTail: string[];
 }
 
@@ -261,6 +265,8 @@ export interface ExportedBoxBundle {
     contentBase64: string;
     sizeBytes: number;
   }>;
+  /** Files left out because of the size cap or because a link resolved outside the box. */
+  skippedFiles: number;
 }
 
 export interface DiagnosticBundle {

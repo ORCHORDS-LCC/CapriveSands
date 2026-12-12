@@ -39,5 +39,21 @@ CapriveSands runs identically as a **Web Console** (`tsx server.ts`) and an **El
 - Active processes can be suspended and resumed (`POST /api/processes/:pid/suspend` and `POST /api/processes/:pid/resume`, dispatching `SIGSTOP`/`SIGCONT` on POSIX hosts) with `PA` trace and `NtSuspendProcess`/`NtResumeProcess` API logging. On child exit, the engine evaluates `LeaderProcess` (terminating remaining processes in the box when all leaders exit), `LingerProcess` (cleaning up helper processes when primary processes finish), triggers `OnBoxTerminate=` hooks when all box processes exit (`SBIE1418`), and performs `AutoDelete=y` cleanup. `emptyBox()` and `deleteBox()` run `OnBoxDelete=` hooks (`SBIE1419`) prior to purging contents, while `terminateAll()` respects per-box `ExcludeFromTerminateAll=y` (`SBIE1420`) and `appendSbieMessage()` filters suppressed global/per-box `HideMessage=` alert codes.
 
 ### 3. Portable Box Archives (`caprivesands.box.v1`) & REA / MCP Bundles (`caprivesands.rea.diagnostic.v1`)
-- `GET /api/boxes/:id/export` and `POST /api/boxes/import` package and restore portable sandbox profiles and confined box files safely via `assertSafeId` and `assertConfinedPath`.
+- `GET /api/boxes/:id/export` and `POST /api/boxes/import` package and restore portable sandbox profiles and confined box files safely via `assertSafeId` and `assertConfinedPath`. Exports resolve every file through `assertConfinedRealPath` and report `skippedFiles` (size cap or link policy) instead of dropping files silently.
 - `GET /api/system/diagnostic-bundle` outputs a self-contained JSON report containing host capabilities, active `Sandboxie.ini`, box policies, live processes, trace events, SBIE messages, API logs, and recovery records for automated troubleshooting or MCP/REA evidence workflows.
+
+### 4. Isolation Planning (`server/isolation.ts`)
+- `detectIsolationCapabilities()` probes the host and starts a trivial command through the backend; a backend that is installed but cannot start is reported as unavailable. `selectBackend()` picks the backend that can actually confine a child (`seatbelt`, `bubblewrap`, `sandboxie`, or `none`). `unshare` is reported as a host capability only — it is never claimed as an active engine.
+- `planIsolation()` returns the command line for a launch plus `enforced` / `notEnforced` directive lists. `spawnProcess()` launches `plan.bin` with `plan.args` and stores both lists on the process record.
+- macOS: a generated SBPL profile (`(allow default)`, `(deny file-write*)`, allow the canonical box root, `(deny network*)` or per-port `network-outbound` denies, `(deny file-read* file-write* …)` for `ClosedFilePath`). Seatbelt is last-match-wins, so denies are emitted after allows.
+- Linux: `bwrap --ro-bind / / --bind <boxRoot> <boxRoot> --dev /dev --proc /proc [--unshare-net] [--tmpfs <closed dir>] --chdir <sandbox home> -- <command>`.
+- Windows: `Start.exe /box:<Box> <command>` when Sandboxie-Plus is installed. Box rules are not visible to the driver, so they are reported as not enforced.
+- `buildLauncherScript()` reuses the same profile/argument builder so exported shortcuts confine the program the same way the engine does.
+
+### 5. Input Validation (`server/validation.ts`)
+- `validateBoxOptionsPatch()` is the strict path for `PATCH /api/boxes/:id/options`: unknown keys, wrong types, out-of-range numbers, malformed rule objects and values containing line breaks (which would inject `Sandboxie.ini` sections) are rejected with `400`.
+- `coerceBoxOptions()` is the repair path for `state.json` and imported bundles: any value that fails validation falls back to the preset default, so a hand-edited file cannot stop the engine from starting.
+- `coerceGlobalSettings()` applies the same idea to global settings.
+
+### 6. Tests (`tests/backend/`)
+- `node --test` suite run through `tsx` (`npm test`): HTTP surface (loopback bind, Host/Origin guard, SPA fallback, JSON errors, input bounds), engine security (symbolic-link escapes, FIFO handling, option validation, export accounting), engine lifecycle (SIGKILL escalation, trace switch, reset, corrupt state, INI round-trip) and isolation (write confinement, network policy, `ClosedFilePath`, `NoSecurityIsolation`, probe honesty). Isolation tests skip themselves when the host has no kernel backend.
