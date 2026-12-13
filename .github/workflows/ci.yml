@@ -2,7 +2,7 @@ name: CI
 
 # WHY THIS FILE LOOKS THE WAY IT DOES (2026-12-12).
 #
-# THE FAILURE THIS FIXES: run 48033957129 (2026-12-08) died in the
+# THE FAILURE THIS FIXES: the run of 2026-12-08 died in the
 # "Setup Node.js 22.x" step with
 #   "Dependencies lock file is not found in /home/runner/work/CapriveSands/
 #    CapriveSands. Supported file patterns: package-lock.json,npm-shrinkwrap.json,yarn.lock"
@@ -32,7 +32,7 @@ name: CI
 # (https://nodejs.org/dist/index.json, read 2026-12-12): 20.20.2 and 22.24.0.
 #
 # `fail-fast: false` so one broken lane does not CANCEL the other: the
-# cancelled lane in run 48033957129 reported nothing about the code.
+# cancelled lane reported nothing about the code.
 
 on:
   push:
