@@ -1,0 +1,40 @@
+version: 2
+
+# Dependabot for CapriveSands.
+#
+# The repository is one npm package with one lockfile (package-lock.json) at
+# the root, so there is one npm target at the root: a target on a
+# sub-directory would update a manifest without the lockfile that installs
+# it. The workflow is pinned to full SHAs, so the GitHub Actions target
+# opens the bumps that keep those pins current.
+
+updates:
+  - package-ecosystem: npm
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '07:00'
+      timezone: Asia/Kuala_Lumpur
+    open-pull-requests-limit: 5
+    versioning-strategy: increase
+    commit-message:
+      prefix: 'chore(deps)'
+    labels:
+      - 'dependencies'
+    groups:
+      production-dependencies:
+        dependency-type: production
+      development-dependencies:
+        dependency-type: development
+
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '07:00'
+      timezone: Asia/Kuala_Lumpur
+    open-pull-requests-limit: 5
+    labels:
+      - 'dependencies'
